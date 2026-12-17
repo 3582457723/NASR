@@ -58,7 +58,75 @@ function stopTracks(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=n
 async function beginRecording(){if(!stream)throw Error("先にマイクを接続してください。");chunks=[];recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});const buf=await blob.arrayBuffer();const decoded=await audioCtx.decodeAudioData(buf.slice(0));lastAudio=decoded.getChannelData(0).slice();$("recordInfo").textContent="録音時間："+decoded.duration.toFixed(2)+" 秒";$("addSample").disabled=false;$("recognize").disabled=!model;log("[AUDIO] Captured "+decoded.duration.toFixed(2)+"s audio.");};recorder.start();recording=true;$("record").disabled=true;$("stopRecord").disabled=false;$("recordInfo").textContent="録音中…";log("[AUDIO] Recording started.");}
 function endRecording(){if(recorder&&recorder.state!=="inactive")recorder.stop();recording=false;$("record").disabled=false;$("stopRecord").disabled=true}
 function resample(x,from,to=16000){if(from===to)return x;const n=Math.floor(x.length*to/from),out=new Float32Array(n);for(let i=0;i<n;i++){const p=i*from/to,a=Math.floor(p),f=p-a;out[i]=(x[a]||0)*(1-f)+(x[a+1]||0)*f}return out}
-function extractFeatures(raw,sr){const x=resample(raw,sr),N=400,H=160,bands=20,frames=[];for(let start=0;start+N<=x.length;start+=H){const energies=new Float32Array(bands);for(let k=0;k<N/2;k++){let re=0,im=0;for(let n=0;n<N;n++){const v=x[start+n]*(.54-.46*Math.cos(2*Math.PI*n/(N-1))),a=2*Math.PI*k*n/N;re+=v*Math.cos(a);im-=v*Math.sin(a)}const hz=k*16000/N,b=Math.min(bands-1,Math.floor(Math.log(1+hz)/Math.log(1+8000)*bands));energies[b]+=re*re+im*im}for(let b=0;b<bands;b++)energies[b]=Math.log(1e-8+energies[b]);frames.push(energies)}if(!frames.length)throw Error("録音が短すぎます。0.5秒以上録音してください。");const out=new Float32Array(bands*2);for(let b=0;b<bands;b++){let mean=0;for(const f of frames)mean+=f[b];mean/=frames.length;let variance=0;for(const f of frames)variance+=(f[b]-mean)**2;out[b]=mean;out[b+bands]=Math.sqrt(variance/frames.length)}return out}
+function fft(real,imag){
+  const n=real.length;
+  for(let i=1,j=0;i<n;i++){
+    let bit=n>>1;
+    for(;j&bit;bit>>=1)j^=bit;
+    j^=bit;
+    if(i<j){[real[i],real[j]]=[real[j],real[i]];[imag[i],imag[j]]=[imag[j],imag[i]]}
+  }
+  for(let len=2;len<=n;len<<=1){
+    const angle=-2*Math.PI/len,wr0=Math.cos(angle),wi0=Math.sin(angle),half=len>>1;
+    for(let base=0;base<n;base+=len){
+      let wr=1,wi=0;
+      for(let j=0;j<half;j++){
+        const even=base+j,odd=even+half;
+        const tr=wr*real[odd]-wi*imag[odd],ti=wr*imag[odd]+wi*real[odd];
+        real[odd]=real[even]-tr;imag[odd]=imag[even]-ti;
+        real[even]+=tr;imag[even]+=ti;
+        const nextWr=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nextWr;
+      }
+    }
+  }
+}
+const hzToMel=hz=>2595*Math.log10(1+hz/700);
+const melToHz=mel=>700*(10**(mel/2595)-1);
+function makeMelFilters(sampleRate,fftSize,count){
+  const low=hzToMel(40),high=hzToMel(sampleRate/2),points=Array.from({length:count+2},(_,i)=>melToHz(low+(high-low)*i/(count+1)));
+  return Array.from({length:count},(_,band)=>{
+    const left=points[band],center=points[band+1],right=points[band+2],weights=new Float32Array(fftSize/2+1);
+    for(let k=0;k<weights.length;k++){
+      const hz=k*sampleRate/fftSize;
+      weights[k]=hz<left||hz>right?0:hz<=center?(hz-left)/(center-left):(right-hz)/(right-center);
+    }
+    return weights;
+  });
+}
+function extractFeatures(raw,sr){
+  const targetRate=16000,x=resample(raw,sr,targetRate),frameSize=400,hop=160,fftSize=512,bands=20;
+  const filters=makeMelFilters(targetRate,fftSize,bands),frames=[];
+  const real=new Float32Array(fftSize),imag=new Float32Array(fftSize);
+  for(let start=0;start+frameSize<=x.length;start+=hop){
+    real.fill(0);imag.fill(0);
+    for(let n=0;n<frameSize;n++){
+      const hann=.5-.5*Math.cos(2*Math.PI*n/(frameSize-1));
+      real[n]=x[start+n]*hann;
+    }
+    fft(real,imag);
+    const power=new Float32Array(fftSize/2+1);
+    for(let k=0;k<power.length;k++)power[k]=(real[k]*real[k]+imag[k]*imag[k])/fftSize;
+    const energies=new Float32Array(bands);
+    for(let b=0;b<bands;b++){
+      let energy=0;
+      for(let k=0;k<power.length;k++)energy+=power[k]*filters[b][k];
+      energies[b]=Math.log(1e-10+energy);
+    }
+    frames.push(energies);
+  }
+  if(!frames.length)throw Error("録音が短すぎます。0.5秒以上録音してください。");
+  const out=new Float32Array(bands*2);
+  for(let b=0;b<bands;b++){
+    let mean=0;
+    for(const frame of frames)mean+=frame[b];
+    mean/=frames.length;
+    let variance=0;
+    for(const frame of frames)variance+=(frame[b]-mean)**2;
+    out[b]=mean;
+    out[b+bands]=Math.sqrt(variance/frames.length);
+  }
+  return out;
+}
 function softmax(a){const m=Math.max(...a),e=a.map(v=>Math.exp(v-m)),s=e.reduce((p,v)=>p+v,0);return e.map(v=>v/s)}
 function initNetwork(input,hidden,output){const rand=(n)=>Array.from({length:n},()=>Array.from({length:0}));return {w1:Array.from({length:hidden},()=>Array.from({length:input},()=>((Math.random()*2-1)*Math.sqrt(2/input)))),b1:Array(hidden).fill(0),w2:Array.from({length:output},()=>Array.from({length:hidden},()=>((Math.random()*2-1)*Math.sqrt(2/hidden)))),b2:Array(output).fill(0)}}
 function forward(x,m){const h=m.w1.map((row,i)=>Math.max(0,row.reduce((s,v,j)=>s+v*x[j],m.b1[i])));const z=m.w2.map((row,i)=>row.reduce((s,v,j)=>s+v*h[j],m.b2[i]));return {h,p:softmax(z)}}
