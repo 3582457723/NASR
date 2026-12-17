@@ -84,3 +84,21 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - Implements backpropagation through time for all three gate paths in both directions, including recurrent candidate, reset-gate, and update-gate gradients. Global gradient clipping includes both GRUs and the output projection.
 - This remains a full-utterance bidirectional model: the backward path uses future frames, so it is not a streaming/zero-lookahead recognizer.
 - Model format changed to `nasr-ctc-bigru-v1`. Existing BiRNN weights are intentionally cleared on load and must be retrained; locally stored recording features remain available.
+
+
+## 1.3.0 — Local collection and experimental speaker clustering
+
+- IndexedDB v2 preserves existing labeled samples and adds local `clips` and `speakers` stores.
+- Microphone audio collection is opt-in and disabled by default. When enabled, recorded audio blobs and extracted features are stored locally. The UI can delete collected clips and speaker clusters.
+- An experimental acoustic-feature clustering baseline assigns local speaker-cluster IDs per recording. It is not a trained speaker-verification model and does not establish a real person's identity.
+- Optional pseudo-label generation requires an existing NASR model and uses a deliberately high, uncalibrated confidence threshold.
+- Optional background retraining requires at least five manually labeled recordings and five pseudo-labeled clips. It is rate-limited and compares held-out CER before accepting a candidate model. A candidate that regresses is rejected.
+- Current speaker clustering is per recording. It does not yet segment speaker changes within a single long recording or provide word-level timestamps.
+- No external model or speech corpus is bundled or silently downloaded.
+
+### Corpus licensing and selection
+
+- ReazonSpeech is distributed under CDLA-Sharing-1.0; its dataset card restricts use to information analysis under Article 30-4 of Japan's Copyright Act.
+- JSUT and JVS audio terms distinguish personal/non-commercial research from commercial use, which requires contacting the rights holders.
+- Mozilla Common Voice's dataset terms prohibit attempting to determine speaker identities, so it is not suitable for training or evaluating speaker identification.
+- NASR therefore requires an explicitly selected corpus and compatible permitted use before adding automatic corpus downloads or training-data import.
