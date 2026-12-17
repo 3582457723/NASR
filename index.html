@@ -26,20 +26,20 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <div class="toolbar"><button class="btn primary" id="startMic">マイクを接続</button><button class="btn" id="record" disabled>● 録音開始</button><button class="btn" id="stopRecord" disabled>録音停止</button></div>
 <div class="field"><label for="transcript">録音した音声の正解テキスト</label><input id="transcript" maxlength="80" placeholder="例：おはようございます"></div>
 <div class="toolbar"><button class="btn primary" id="addSample" disabled>学習データに追加</button><span class="hint" id="recordInfo">録音時間：未録音</span></div>
-<div class="notice">最初は認識できるフレーズが登録されていません。同じフレーズを複数回、異なる話し方でも録音すると識別精度の改善に役立ちます。</div>
+<div class="notice">録音と正解テキストを対応付けて登録します。文字と音声の位置合わせは不要です。多様な話者・発話でデータを増やしてください。</div>
 <div class="dataset"><h3>学習データ</h3><p class="sub">このブラウザ内に保存されます。旧形式のサンプルは「旧形式」と表示され、新モデルの学習対象外です。</p><div class="samples" id="samples"><div class="hint">学習データはまだありません。</div></div></div>
 </section>
-<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。現在のRNNは引き続きフレーズ分類を行います。</p>
+<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。RNNの各フレームから文字トークン確率を出力し、CTC損失で時系列学習します。</p>
 <div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div><div class="stat"><b id="tokenCount">0</b><span>文字トークン</span></div></div>
-<div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="1000" step="10" value="180"></div>
+<div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="300" step="10" value="60"></div>
 <div class="toolbar"><button class="btn primary" id="train" disabled>モデルを学習</button><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
-<div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">音声を録音してモデルを学習してください。</small></div>
+<div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">CTCモデルを学習してください。</small></div>
 <div class="result"><small>日本語トークナイザー / TOKENIZER PREVIEW</small><div class="big" id="tokenPreview" style="font-size:15px">正解テキストを登録すると文字単位に分割されます。</div><small>Unicode書記素クラスタ単位。未知文字は UNK に変換します。</small></div>\n<div class="log" id="log">[NASR] Engine initialized.
 [LOCAL] External API: disabled
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 0.4.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 0.5.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -166,14 +166,15 @@ function extractFeatureSequence(raw,sr){
   return sequence;
 }
 function softmax(a){const m=Math.max(...a),e=a.map(v=>Math.exp(v-m)),sum=e.reduce((p,v)=>p+v,0);return e.map(v=>v/sum)}
+function logAdd(a,b){if(a===-Infinity)return b;if(b===-Infinity)return a;const m=Math.max(a,b);return m+Math.log(Math.exp(a-m)+Math.exp(b-m))}
 function randMatrix(rows,cols,scale){return Array.from({length:rows},()=>Array.from({length:cols},()=>(Math.random()*2-1)*scale))}
-function initRecurrent(input,hidden,output){
- return {kind:"nasr-rnn-v1",inputSize:input,hiddenSize:hidden,outputSize:output,
-  wxh:randMatrix(hidden,input,Math.sqrt(1/input)),whh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),
+function initRecurrent(input,hidden,output,vocabulary){
+ return {kind:"nasr-ctc-rnn-v1",inputSize:input,hiddenSize:hidden,outputSize:output,vocabulary,
+  blankId:1,wxh:randMatrix(hidden,input,Math.sqrt(1/input)),whh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),
   bh:Array(hidden).fill(0),why:randMatrix(output,hidden,Math.sqrt(1/hidden)),by:Array(output).fill(0)};
 }
-function forwardSequence(sequence,m){
- let h=Array(m.hiddenSize).fill(0);
+function forwardFrameSequence(sequence,m,keepStates=false){
+ let h=Array(m.hiddenSize).fill(0);const states=[h],probabilities=[];
  for(const x of sequence){
   const next=new Array(m.hiddenSize);
   for(let j=0;j<m.hiddenSize;j++){
@@ -182,45 +183,72 @@ function forwardSequence(sequence,m){
    for(let k=0;k<m.hiddenSize;k++)z+=m.whh[j][k]*h[k];
    next[j]=Math.tanh(z);
   }
-  h=next;
+  h=next;states.push(h);
+  const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*h[j],m.by[i]));
+  probabilities.push(softmax(logits));
  }
- const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*h[j],m.by[i]));
- return {h,p:softmax(logits)};
+ return keepStates?{states,probabilities}:{probabilities};
 }
-function trainNet(sequences,ys,labels,epochs){
- const m=initRecurrent(sequences[0][0].length,32,labels.length),lr=.002;
- let loss=0;
+function ctcForwardBackward(probabilities,target,blankId){
+ const T=probabilities.length,ext=[blankId];
+ for(const id of target)ext.push(id,blankId);
+ const S=ext.length,logp=probabilities.map(row=>row.map(p=>Math.log(Math.max(p,1e-30))));
+ if(T<target.length+target.filter((v,i)=>i>0&&v===target[i-1]).length)throw Error("録音フレーム数が文字数に対して不足しています。長めに録音してください。");
+ const alpha=Array.from({length:T},()=>Array(S).fill(-Infinity));
+ alpha[0][0]=logp[0][blankId];if(S>1)alpha[0][1]=logp[0][ext[1]];
+ for(let t=1;t<T;t++)for(let s=0;s<S;s++){
+  let v=alpha[t-1][s];
+  if(s>0)v=logAdd(v,alpha[t-1][s-1]);
+  if(s>1&&ext[s]!==blankId&&ext[s]!==ext[s-2])v=logAdd(v,alpha[t-1][s-2]);
+  alpha[t][s]=v+logp[t][ext[s]];
+ }
+ const logZ=S===1?alpha[T-1][0]:logAdd(alpha[T-1][S-1],alpha[T-1][S-2]);
+ if(!Number.isFinite(logZ))throw Error("CTCのアラインメントを計算できませんでした。録音を長くして再登録してください。");
+ const beta=Array.from({length:T},()=>Array(S).fill(-Infinity));
+ beta[T-1][S-1]=0;if(S>1)beta[T-1][S-2]=0;
+ for(let t=T-2;t>=0;t--)for(let s=0;s<S;s++){
+  let v=beta[t+1][s]+logp[t+1][ext[s]];
+  if(s+1<S)v=logAdd(v,beta[t+1][s+1]+logp[t+1][ext[s+1]]);
+  if(s+2<S&&ext[s+2]!==blankId&&ext[s+2]!==ext[s])v=logAdd(v,beta[t+1][s+2]+logp[t+1][ext[s+2]]);
+  beta[t][s]=v;
+ }
+ const gradients=probabilities.map((row,t)=>{
+  const posterior=Array(row.length).fill(0);
+  for(let s=0;s<S;s++)if(Number.isFinite(alpha[t][s])&&Number.isFinite(beta[t][s]))posterior[ext[s]]+=Math.exp(alpha[t][s]+beta[t][s]-logZ);
+  return row.map((p,c)=>p-posterior[c]);
+ });
+ return {loss:-logZ,gradients};
+}
+function ctcGreedyDecode(probabilities,vocabulary,blankId=1){
+ const path=[];let previous=-1;
+ for(const row of probabilities){
+  let best=0;for(let i=1;i<row.length;i++)if(row[i]>row[best])best=i;
+  if(best!==blankId&&best!==previous&&best>1&&best<vocabulary.length)path.push(best);
+  previous=best;
+ }
+ return decodeTokens(path,vocabulary);
+}
+function trainCTC(sequences,targets,vocabulary,epochs){
+ const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary),lr=.0008;
+ let averageLoss=0;
  for(let ep=0;ep<epochs;ep++){
-  let total=0;
+  let total=0,used=0;
   const order=sequences.map((_,i)=>i).sort(()=>Math.random()-.5);
   for(const idx of order){
-   const seq=sequences[idx],target=ys[idx],states=[Array(m.hiddenSize).fill(0)];
-   for(const x of seq){
-    const prev=states[states.length-1],h=new Array(m.hiddenSize);
-    for(let j=0;j<m.hiddenSize;j++){
-     let z=m.bh[j];
-     for(let k=0;k<m.inputSize;k++)z+=m.wxh[j][k]*x[k];
-     for(let k=0;k<m.hiddenSize;k++)z+=m.whh[j][k]*prev[k];
-     h[j]=Math.tanh(z);
-    }
-    states.push(h);
-   }
-   const last=states[states.length-1];
-   const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*last[j],m.by[i]));
-   const probs=softmax(logits);total-=Math.log(Math.max(1e-9,probs[target]));
-   const dz=probs.slice();dz[target]-=1;
-   const gWhy=m.why.map(()=>Array(m.hiddenSize).fill(0)),gBy=dz.slice();
-   let dh=Array(m.hiddenSize).fill(0);
-   for(let o=0;o<labels.length;o++)for(let j=0;j<m.hiddenSize;j++){
-    gWhy[o][j]=dz[o]*last[j];dh[j]+=dz[o]*m.why[o][j];
+   const seq=sequences[idx],target=targets[idx],pass=forwardFrameSequence(seq,m,true);
+   const ctc=ctcForwardBackward(pass.probabilities,target,m.blankId);total+=ctc.loss;used++;
+   const gWhy=Array.from({length:m.outputSize},()=>Array(m.hiddenSize).fill(0)),gBy=Array(m.outputSize).fill(0);
+   const dhByTime=Array.from({length:seq.length},()=>Array(m.hiddenSize).fill(0));
+   for(let t=0;t<seq.length;t++)for(let o=0;o<m.outputSize;o++){
+    const dz=ctc.gradients[t][o];gBy[o]+=dz;
+    for(let j=0;j<m.hiddenSize;j++){gWhy[o][j]+=dz*pass.states[t+1][j];dhByTime[t][j]+=dz*m.why[o][j]}
    }
    const gWxh=Array.from({length:m.hiddenSize},()=>Array(m.inputSize).fill(0));
    const gWhh=Array.from({length:m.hiddenSize},()=>Array(m.hiddenSize).fill(0));
-   const gBh=Array(m.hiddenSize).fill(0);
+   const gBh=Array(m.hiddenSize).fill(0);let dh=Array(m.hiddenSize).fill(0);
    for(let t=seq.length-1;t>=0;t--){
-    const h=states[t+1],prev=states[t],da=new Array(m.hiddenSize);
-    for(let j=0;j<m.hiddenSize;j++)da[j]=dh[j]*(1-h[j]*h[j]);
-    const nextDh=Array(m.hiddenSize).fill(0);
+    const h=pass.states[t+1],prev=pass.states[t],da=new Array(m.hiddenSize),nextDh=Array(m.hiddenSize).fill(0);
+    for(let j=0;j<m.hiddenSize;j++)da[j]=(dh[j]+dhByTime[t][j])*(1-h[j]*h[j]);
     for(let j=0;j<m.hiddenSize;j++){
      gBh[j]+=da[j];
      for(let k=0;k<m.inputSize;k++)gWxh[j][k]+=da[j]*seq[t][k];
@@ -228,29 +256,28 @@ function trainNet(sequences,ys,labels,epochs){
     }
     dh=nextDh;
    }
-   let norm=0;
-   for(const group of [gWhy,gWxh,gWhh])for(const row of group)for(const v of row)norm+=v*v;
+   let norm=0;for(const group of [gWhy,gWxh,gWhh])for(const row of group)for(const v of row)norm+=v*v;
    for(const group of [gBy,gBh])for(const v of group)norm+=v*v;
    const scale=Math.min(1,5/(Math.sqrt(norm)+1e-8));
-   for(let o=0;o<labels.length;o++){for(let j=0;j<m.hiddenSize;j++)m.why[o][j]-=lr*gWhy[o][j]*scale;m.by[o]-=lr*gBy[o]*scale}
+   for(let o=0;o<m.outputSize;o++){for(let j=0;j<m.hiddenSize;j++)m.why[o][j]-=lr*gWhy[o][j]*scale;m.by[o]-=lr*gBy[o]*scale}
    for(let j=0;j<m.hiddenSize;j++){
     m.bh[j]-=lr*gBh[j]*scale;
     for(let k=0;k<m.inputSize;k++)m.wxh[j][k]-=lr*gWxh[j][k]*scale;
     for(let k=0;k<m.hiddenSize;k++)m.whh[j][k]-=lr*gWhh[j][k]*scale;
    }
   }
-  loss=total/sequences.length;
+  averageLoss=total/Math.max(1,used);
  }
- return {m,loss};
+ return {m,loss:averageLoss};
 }
-async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Array.isArray(x.sequence)),labels=[...new Set(usable.map(x=>x.label))];refreshTokenizerPreview(rows);$("sampleCount").textContent=rows.length;$("phraseCount").textContent=labels.length;$("train").disabled=usable.length<2||labels.length<2;$("samples").innerHTML="";if(!rows.length)$("samples").innerHTML='<div class="hint">学習データはまだありません。</div>';for(const s of rows){const el=document.createElement("div");el.className="sample";const span=document.createElement("span");span.textContent=s.label+" · "+s.duration.toFixed(1)+"s"+(Array.isArray(s.sequence)?"":" · 旧形式");const b=document.createElement("button");b.textContent="削除";b.onclick=async()=>{await deleteDB(s.id);await refresh()};el.append(span,b);$("samples").append(el)}}
+async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Array.isArray(x.sequence)&&tokenizeJapanese(x.label).length);const labels=[...new Set(usable.map(x=>x.label))];refreshTokenizerPreview(rows);$("sampleCount").textContent=rows.length;$("phraseCount").textContent=labels.length;$("train").disabled=usable.length<1;$("samples").innerHTML="";if(!rows.length)$("samples").innerHTML='<div class="hint">学習データはまだありません。</div>';for(const s of rows){const el=document.createElement("div");el.className="sample";const span=document.createElement("span");span.textContent=s.label+" · "+s.duration.toFixed(1)+"s"+(Array.isArray(s.sequence)?"":" · 旧形式");const b=document.createElement("button");b.textContent="削除";b.onclick=async()=>{await deleteDB(s.id);await refresh()};el.append(span,b);$("samples").append(el)}}
 $("startMic").onclick=async()=>{try{await connectMic();$("startMic").disabled=true}catch(e){alert(e.message)}};
 $("record").onclick=async()=>{try{await beginRecording()}catch(e){alert(e.message)}};
 $("stopRecord").onclick=endRecording;
 $("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);const tokens=tokenizeJapanese(label);if(!tokens.length)throw Error("テキストを文字トークンに変換できませんでした。");await addToDB({label,tokens,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,tokenizerVersion:1,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";model=null;$("modelState").textContent="未学習";$("recognize").disabled=true;await refresh();log("[DATA] Added labeled sample: "+label)}catch(e){alert(e.message)}};
-$("train").onclick=async()=>{try{const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)),labels=[...new Set(rows.map(x=>x.label))];if(labels.length<2)throw Error("新方式の録音データで、異なるフレーズを2種類以上登録してください。");const xs=rows.map(r=>r.sequence),ys=rows.map(r=>labels.indexOf(r.label)),epochs=Math.max(10,Math.min(1000,Number($("epochs").value)||180));$("train").disabled=true;$("modelState").textContent="学習中";await new Promise(r=>setTimeout(r,30));const result=trainNet(xs,ys,labels,epochs);model={...result.m,labels,featureVersion:2};localStorage.setItem("nasr-model-v1",JSON.stringify(model));$("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;log("[TRAIN] "+epochs+" epochs completed. loss="+result.loss.toFixed(4));}catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
-$("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardSequence(f,model).p,idx=p.indexOf(Math.max(...p));$("prediction").textContent=model.labels[idx];$("confidence").textContent="分類スコア："+(p[idx]*100).toFixed(1)+"%（登録フレーズ内での相対値）";log("[INFER] "+model.labels[idx]+" score="+p[idx].toFixed(3));}catch(e){alert(e.message)}};
+$("train").onclick=async()=>{try{const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length);if(!rows.length)throw Error("新方式の録音データを1件以上登録してください。");const vocabulary=buildVocabulary(rows.map(r=>r.label)),xs=rows.map(r=>r.sequence),ys=rows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary)),epochs=Math.max(10,Math.min(300,Number($("epochs").value)||60));$("train").disabled=true;$("modelState").textContent="学習中";await new Promise(r=>setTimeout(r,30));const result=trainCTC(xs,ys,vocabulary,epochs);model={...result.m,featureVersion:2,tokenizerVersion:1};localStorage.setItem("nasr-model-v1",JSON.stringify(model));$("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;log("[CTC TRAIN] "+epochs+" epochs completed. mean loss="+result.loss.toFixed(4));}catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
+$("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,text=ctcGreedyDecode(p,model.vocabulary,model.blankId);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Greedy Decoding · 信頼度は未校正です。";log("[CTC INFER] "+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
-(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-rnn-v1"){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-rnn-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
 </script>
 </body></html>
