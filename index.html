@@ -41,7 +41,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 1.0.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 1.1.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -214,26 +214,32 @@ function softmax(a){const m=Math.max(...a),e=a.map(v=>Math.exp(v-m)),sum=e.reduc
 function logAdd(a,b){if(a===-Infinity)return b;if(b===-Infinity)return a;const m=Math.max(a,b);return m+Math.log(Math.exp(a-m)+Math.exp(b-m))}
 function randMatrix(rows,cols,scale){return Array.from({length:rows},()=>Array.from({length:cols},()=>(Math.random()*2-1)*scale))}
 function initRecurrent(input,hidden,output,vocabulary){
- return {kind:"nasr-ctc-rnn-v1",inputSize:input,hiddenSize:hidden,outputSize:output,vocabulary,
-  blankId:1,wxh:randMatrix(hidden,input,Math.sqrt(1/input)),whh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),
-  bh:Array(hidden).fill(0),why:randMatrix(output,hidden,Math.sqrt(1/hidden)),by:Array(output).fill(0)};
+ return {kind:"nasr-ctc-birnn-v1",inputSize:input,hiddenSize:hidden,outputSize:output,vocabulary,
+  blankId:1,
+  fwWxh:randMatrix(hidden,input,Math.sqrt(1/input)),fwWhh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),fwBh:Array(hidden).fill(0),
+  bwWxh:randMatrix(hidden,input,Math.sqrt(1/input)),bwWhh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),bwBh:Array(hidden).fill(0),
+  why:randMatrix(output,hidden*2,Math.sqrt(1/(hidden*2))),by:Array(output).fill(0)};
 }
 function forwardFrameSequence(sequence,m,keepStates=false){
- let h=Array(m.hiddenSize).fill(0);const states=[h],probabilities=[];
- for(const x of sequence){
-  const next=new Array(m.hiddenSize);
-  for(let j=0;j<m.hiddenSize;j++){
-   let z=m.bh[j];
-   for(let k=0;k<m.inputSize;k++)z+=m.wxh[j][k]*x[k];
-   for(let k=0;k<m.hiddenSize;k++)z+=m.whh[j][k]*h[k];
-   next[j]=Math.tanh(z);
-  }
-  h=next;states.push(h);
-  const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*h[j],m.by[i]));
-  if(logits.length>2){logits[0]=-1e9;logits[2]=-1e9;}
+ const T=sequence.length,H=m.hiddenSize;
+ const forward=Array.from({length:T+1},()=>Array(H).fill(0));
+ const backward=Array.from({length:T+1},()=>Array(H).fill(0));
+ for(let t=0;t<T;t++){
+  const x=sequence[t],prev=forward[t],next=forward[t+1];
+  for(let j=0;j<H;j++){let z=m.fwBh[j];for(let k=0;k<m.inputSize;k++)z+=m.fwWxh[j][k]*x[k];for(let k=0;k<H;k++)z+=m.fwWhh[j][k]*prev[k];next[j]=Math.tanh(z)}
+ }
+ for(let t=T-1;t>=0;t--){
+  const x=sequence[t],next=backward[t+1],state=backward[t];
+  for(let j=0;j<H;j++){let z=m.bwBh[j];for(let k=0;k<m.inputSize;k++)z+=m.bwWxh[j][k]*x[k];for(let k=0;k<H;k++)z+=m.bwWhh[j][k]*next[k];state[j]=Math.tanh(z)}
+ }
+ const probabilities=[];
+ for(let t=0;t<T;t++){
+  const joined=forward[t+1].concat(backward[t]);
+  const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*joined[j],m.by[i]));
+  if(logits.length>2){logits[0]=-1e9;logits[2]=-1e9}
   probabilities.push(softmax(logits));
  }
- return keepStates?{states,probabilities}:{probabilities};
+ return keepStates?{forward,backward,probabilities}:{probabilities};
 }
 function ctcForwardBackward(probabilities,target,blankId){
  const T=probabilities.length,ext=[blankId];
@@ -317,51 +323,50 @@ function meanCtcLoss(sequences,targets,m){
 function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,validationSequences=[],validationTargets=[],earlyPatience=8,lrPatience=3){
  const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary);
  let lr=.0008,bestMetric=Infinity,bestModel=cloneModelWeights(m),bestEpoch=0,stale=0,lrStale=0;
- const history=[],hasValidation=validationSequences.length>0;
+ const history=[],hasValidation=validationSequences.length>0,H=m.hiddenSize;
  for(let ep=0;ep<epochs;ep++){
   let total=0,used=0;
   const order=sequences.map((_,i)=>i).sort(()=>Math.random()-.5);
   for(const idx of order){
    const seq=augmentFeatureSequence(sequences[idx],augmentationStrength),target=targets[idx],pass=forwardFrameSequence(seq,m,true);
    const ctc=ctcForwardBackward(pass.probabilities,target,m.blankId);total+=ctc.loss;used++;
-   const gWhy=Array.from({length:m.outputSize},()=>Array(m.hiddenSize).fill(0)),gBy=Array(m.outputSize).fill(0);
-   const dhByTime=Array.from({length:seq.length},()=>Array(m.hiddenSize).fill(0));
+   const gWhy=Array.from({length:m.outputSize},()=>Array(H*2).fill(0)),gBy=Array(m.outputSize).fill(0);
+   const dhF=Array.from({length:seq.length},()=>Array(H).fill(0)),dhB=Array.from({length:seq.length},()=>Array(H).fill(0));
    for(let t=0;t<seq.length;t++)for(let o=0;o<m.outputSize;o++){
     const dz=ctc.gradients[t][o];gBy[o]+=dz;
-    for(let j=0;j<m.hiddenSize;j++){gWhy[o][j]+=dz*pass.states[t+1][j];dhByTime[t][j]+=dz*m.why[o][j]}
+    for(let j=0;j<H*2;j++){gWhy[o][j]+=dz*(j<H?pass.forward[t+1][j]:pass.backward[t][j]);if(j<H)dhF[t][j]+=dz*m.why[o][j];else dhB[t][j-H]+=dz*m.why[o][j]}
    }
-   const gWxh=Array.from({length:m.hiddenSize},()=>Array(m.inputSize).fill(0));
-   const gWhh=Array.from({length:m.hiddenSize},()=>Array(m.hiddenSize).fill(0));
-   const gBh=Array(m.hiddenSize).fill(0);let dh=Array(m.hiddenSize).fill(0);
+   const gFwX=Array.from({length:H},()=>Array(m.inputSize).fill(0)),gFwH=Array.from({length:H},()=>Array(H).fill(0)),gFwB=Array(H).fill(0);
+   let carryF=Array(H).fill(0);
    for(let t=seq.length-1;t>=0;t--){
-    const h=pass.states[t+1],prev=pass.states[t],da=new Array(m.hiddenSize),nextDh=Array(m.hiddenSize).fill(0);
-    for(let j=0;j<m.hiddenSize;j++)da[j]=(dh[j]+dhByTime[t][j])*(1-h[j]*h[j]);
-    for(let j=0;j<m.hiddenSize;j++){
-     gBh[j]+=da[j];
-     for(let k=0;k<m.inputSize;k++)gWxh[j][k]+=da[j]*seq[t][k];
-     for(let k=0;k<m.hiddenSize;k++){gWhh[j][k]+=da[j]*prev[k];nextDh[k]+=m.whh[j][k]*da[j]}
-    }
-    dh=nextDh;
+    const state=pass.forward[t+1],prev=pass.forward[t],da=Array(H),next=Array(H).fill(0);
+    for(let j=0;j<H;j++)da[j]=(carryF[j]+dhF[t][j])*(1-state[j]*state[j]);
+    for(let j=0;j<H;j++){gFwB[j]+=da[j];for(let k=0;k<m.inputSize;k++)gFwX[j][k]+=da[j]*seq[t][k];for(let k=0;k<H;k++){gFwH[j][k]+=da[j]*prev[k];next[k]+=m.fwWhh[j][k]*da[j]}}
+    carryF=next;
    }
-   let norm=0;for(const group of [gWhy,gWxh,gWhh])for(const row of group)for(const v of row)norm+=v*v;
-   for(const group of [gBy,gBh])for(const v of group)norm+=v*v;
+   const gBwX=Array.from({length:H},()=>Array(m.inputSize).fill(0)),gBwH=Array.from({length:H},()=>Array(H).fill(0)),gBwB=Array(H).fill(0);
+   let carryB=Array(H).fill(0);
+   for(let t=0;t<seq.length;t++){
+    const state=pass.backward[t],nextState=pass.backward[t+1],da=Array(H),next=Array(H).fill(0);
+    for(let j=0;j<H;j++)da[j]=(carryB[j]+dhB[t][j])*(1-state[j]*state[j]);
+    for(let j=0;j<H;j++){gBwB[j]+=da[j];for(let k=0;k<m.inputSize;k++)gBwX[j][k]+=da[j]*seq[t][k];for(let k=0;k<H;k++){gBwH[j][k]+=da[j]*nextState[k];next[k]+=m.bwWhh[j][k]*da[j]}}
+    carryB=next;
+   }
+   const groups=[gWhy,gFwX,gFwH,gBwX,gBwH];let norm=0;
+   for(const group of groups)for(const row of group)for(const v of row)norm+=v*v;
+   for(const group of [gBy,gFwB,gBwB])for(const v of group)norm+=v*v;
    const scale=Math.min(1,5/(Math.sqrt(norm)+1e-8));
-   for(let o=0;o<m.outputSize;o++){for(let j=0;j<m.hiddenSize;j++)m.why[o][j]-=lr*gWhy[o][j]*scale;m.by[o]-=lr*gBy[o]*scale}
-   for(let j=0;j<m.hiddenSize;j++){
-    m.bh[j]-=lr*gBh[j]*scale;
-    for(let k=0;k<m.inputSize;k++)m.wxh[j][k]-=lr*gWxh[j][k]*scale;
-    for(let k=0;k<m.hiddenSize;k++)m.whh[j][k]-=lr*gWhh[j][k]*scale;
+   for(let o=0;o<m.outputSize;o++){for(let j=0;j<H*2;j++)m.why[o][j]-=lr*gWhy[o][j]*scale;m.by[o]-=lr*gBy[o]*scale}
+   for(let j=0;j<H;j++){
+    m.fwBh[j]-=lr*gFwB[j]*scale;m.bwBh[j]-=lr*gBwB[j]*scale;
+    for(let k=0;k<m.inputSize;k++){m.fwWxh[j][k]-=lr*gFwX[j][k]*scale;m.bwWxh[j][k]-=lr*gBwX[j][k]*scale}
+    for(let k=0;k<H;k++){m.fwWhh[j][k]-=lr*gFwH[j][k]*scale;m.bwWhh[j][k]-=lr*gBwH[j][k]*scale}
    }
   }
-  const trainLoss=total/Math.max(1,used);
-  const validationLoss=hasValidation?meanCtcLoss(validationSequences,validationTargets,m):null;
-  const metric=validationLoss===null?trainLoss:validationLoss;
-  const improved=Number.isFinite(metric)&&metric<bestMetric-0.001;
+  const trainLoss=total/Math.max(1,used),validationLoss=hasValidation?meanCtcLoss(validationSequences,validationTargets,m):null;
+  const metric=validationLoss===null?trainLoss:validationLoss,improved=Number.isFinite(metric)&&metric<bestMetric-0.001;
   if(improved){bestMetric=metric;bestModel=cloneModelWeights(m);bestEpoch=ep+1;stale=0;lrStale=0}
-  else{
-   stale++;lrStale++;
-   if(lrStale>=lrPatience&&lr>0.00001){lr=Math.max(0.00001,lr*.5);lrStale=0}
-  }
+  else{stale++;lrStale++;if(lrStale>=lrPatience&&lr>0.00001){lr=Math.max(0.00001,lr*.5);lrStale=0}}
   history.push({trainLoss,validationLoss,learningRate:lr,bestMetric});
   if(stale>=earlyPatience)break;
  }
@@ -423,6 +428,6 @@ $("train").onclick=async()=>{try{
  }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,width=Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),lmWeight=Math.max(0,Math.min(2,Number($("lmWeight").value)||0)),text=ctcBeamSearchDecode(p,model.vocabulary,model.blankId,width,model.languageModel,lmWeight);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Prefix Beam Search · beam width "+width+" · 信頼度は未校正です。";log("[CTC BEAM] width="+width+" result="+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
-(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-rnn-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-birnn-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
 </script>
 </body></html>
