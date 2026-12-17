@@ -12,8 +12,6 @@ on:
       - ".github/workflows/prepare-fleurs.yml"
 permissions:
   contents: read
-actions:
-  read: true
 jobs:
   prepare:
     runs-on: ubuntu-latest
