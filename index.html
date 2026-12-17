@@ -643,7 +643,7 @@ let liveProcessor=null,liveBuffer=[],liveBufferSize=0,liveActive=false,liveBusy=
 const LIVE_RATE=16000,LIVE_CHUNK_SECONDS=2,LIVE_CONFIDENCE=.999;
 function liveStatus(text,active=false){$("liveState").textContent=text;$("liveState").classList.toggle("active",active)}
 async function liveProcessAudio(samples,sampleRate){
- if(!model||model.kind!=="nasr-ctc-bigru-v1"){$("liveModel").textContent="学習済みモデルがありません。";return}
+ if(!model||model.kind!=="nasr-ctc-bigru-v1"){$("liveModel").textContent="音声入力中 · 初期モデル待ち（認識は未開始）";return}
  if(liveBusy)return;liveBusy=true;
  try{
   const sequence=extractFeatureSequence(resample(samples,sampleRate,LIVE_RATE),LIVE_RATE);
@@ -683,10 +683,9 @@ async function startLive(){
   if(audioCtx.state==="suspended")await audioCtx.resume();
   if(audioCtx.state!=="running")throw Error("音声処理を開始できません。ブラウザーの音声設定を確認してください。");
   if(!model||model.kind!=="nasr-ctc-bigru-v1"){
-   liveStatus("モデル未準備");
-   $("liveModel").textContent="学習済みモデルがありません。音声認識モデルを読み込むまで文字起こしは開始できません。";
-   $("liveTranscript").textContent="認識モデルが未準備です。12.5MBの学習済みモデルを用意してから開始してください。";
-   return;
+   liveStatus("モデル準備待ち",true);
+   $("liveModel").textContent="マイク入力を開始します。学習済みモデルがまだないため、認識結果はモデル準備後に表示されます。";
+   $("liveTranscript").textContent="マイク入力中です。初期学習データからモデルを構築するまで、文字起こし結果は表示できません。";
   }
   liveBuffer=[];liveBufferSize=0;liveFinalText="";$("liveTranscript").textContent="聞き取り中…";
   liveProcessor=audioCtx.createScriptProcessor(4096,1,1);
@@ -703,7 +702,7 @@ async function startLive(){
    }
   };
   liveActive=true;$("liveStart").disabled=true;$("liveStop").disabled=false;
-  liveStatus("リアルタイム認識中",true);$("liveModel").textContent="ローカル推論中";
+  liveStatus(model?"リアルタイム認識中":"音声入力中（モデル待ち）",true);$("liveModel").textContent=model?"ローカル推論中":"マイク接続済み · 初期モデル待ち";
  }catch(error){
   liveStatus("開始失敗");$("liveModel").textContent=error.message;
   $("liveStart").disabled=false;$("liveStop").disabled=true;throw error;
