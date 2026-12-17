@@ -13,6 +13,7 @@ import json
 import math
 import re
 import os
+import unicodedata
 from pathlib import Path
 from itertools import islice
 
