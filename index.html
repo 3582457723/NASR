@@ -33,7 +33,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div><div class="stat"><b id="tokenCount">0</b><span>文字トークン</span></div></div>
 <div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="300" step="10" value="60"></div><div class="field"><label>Early Stopping の patience</label><input id="earlyPatience" type="number" min="2" max="30" step="1" value="8"><span class="hint">検証損失が改善しないエポック数。検証データがない場合は訓練損失を基準にします。</span></div><div class="field"><label>学習率スケジューラーの patience</label><input id="lrPatience" type="number" min="1" max="15" step="1" value="3"><span class="hint">改善が止まると学習率を半分にします（下限 0.00001）。</span></div><div class="field"><label>Beam Search 幅</label><input id="beamWidth" type="number" min="1" max="32" step="1" value="8"><span class="hint">大きいほど候補を多く探索します。処理時間も増加します。</span></div><div class="field"><label>日本語文字言語モデルの補正強度</label><input id="lmWeight" type="number" min="0" max="2" step="0.05" value="0.25"><span class="hint">0で無効。学習テキストの文字2-gram頻度を使います。値を上げすぎると学習文への偏りが強くなります。</span></div>
 <div class="field"><label>データ拡張強度</label><input id="augmentation" type="number" min="0" max="1" step="0.05" value="0.25"><span class="hint">0で無効。0.1〜0.4程度から試してください。ノイズ・時間マスク・周波数マスクを学習時のみ適用します。</span></div>
-<div class="toolbar"><button class="btn primary" id="train" disabled>モデルを学習</button><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
+<div class="toolbar"><button class="btn primary" id="train" disabled style="display:none" aria-hidden="true" tabindex="-1">自動学習エンジン</button><span class="hint" id="autoTrainStatus">学習はデータ登録後に自動実行されます。</span><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
 <div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">CTCモデルを学習してください。</small></div>
 <div class="result"><small>日本語トークナイザー / TOKENIZER PREVIEW</small><div class="big" id="tokenPreview" style="font-size:15px">正解テキストを登録すると文字単位に分割されます。</div><small>Unicode書記素クラスタ単位。未知文字は UNK に変換します。</small></div>
 <div class="result"><small>評価エンジン / MODEL EVALUATION</small><div class="big" id="evalCer" style="font-size:18px">未評価</div><small id="evalDetail">サンプルが5件以上ある場合、学習用と検証用に分割して評価します。</small><div id="lossHistory" class="hint" style="margin-top:8px">学習履歴はまだありません。</div></div>\n<div class="log" id="log">[NASR] Engine initialized.
@@ -45,7 +45,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <h3>03 / 自動収集・話者別字幕</h3>
 <p class="sub">明示的に有効化した場合のみ、録音した音声をこのブラウザーのIndexedDBへ保存します。音声は外部送信されません。</p>
 <div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoCollect" type="checkbox" style="width:auto">録音音声の自動収集を有効化</label><span class="hint" id="autoState">停止中</span></div>
-<div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoPseudo" type="checkbox" style="width:auto">高信頼度の推定字幕を自己学習候補にする</label><span class="hint">推定字幕は誤りを含む可能性があります。</span></div><div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoTrain" type="checkbox" style="width:auto">条件を満たしたら自動再学習</label><span class="hint">手動正解データ5件以上・疑似ラベル5件以上・検証CERが悪化しない場合のみ。</span></div>
+<div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoPseudo" type="checkbox" style="width:auto">高信頼度の推定字幕を自己学習候補にする</label><span class="hint">推定字幕は誤りを含む可能性があります。</span></div><div class="toolbar"><span class="hint">モデル学習・再学習はバックグラウンドで自動実行されます。学習ボタンはありません。</span></div>
 <div class="stats"><div class="stat"><b id="clipCount">0</b><span>自動収集クリップ</span></div><div class="stat"><b id="speakerCount">0</b><span>推定話者クラスタ</span></div><div class="stat"><b id="pseudoCount">0</b><span>疑似ラベル候補</span></div></div>
 <div class="result"><small>話者別字幕 / SPEAKER DIARIZATION</small><div id="speakerCaptions" class="samples"><div class="hint">自動収集を有効にして録音すると、話者クラスタごとに字幕候補を表示します。</div></div></div>
 <div class="toolbar"><button class="btn" id="deleteClips">自動収集データをすべて削除</button><span class="hint" id="diarizationNote">話者IDは声の特徴による暫定クラスタです。本人確認ではありません。</span></div>
@@ -450,8 +450,8 @@ async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Arr
 $("startMic").onclick=async()=>{try{await connectMic();$("startMic").disabled=true}catch(e){alert(e.message)}};
 $("record").onclick=async()=>{try{await beginRecording()}catch(e){alert(e.message)}};
 $("stopRecord").onclick=endRecording;
-$("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);const tokens=tokenizeJapanese(label);if(!tokens.length)throw Error("テキストを文字トークンに変換できませんでした。");await addToDB({label,tokens,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,tokenizerVersion:1,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";model=null;$("modelState").textContent="未学習";$("recognize").disabled=true;await refresh();log("[DATA] Added labeled sample: "+label)}catch(e){alert(e.message)}};
-$("train").onclick=async()=>{try{
+$("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);const tokens=tokenizeJapanese(label);if(!tokens.length)throw Error("テキストを文字トークンに変換できませんでした。");await addToDB({label,tokens,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,tokenizerVersion:1,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";await refresh();log("[DATA] Added labeled sample: "+label);scheduleAutomaticTraining()}catch(e){alert(e.message)}};
+async function automaticTrainFromLabeledData(){try{
  const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length);
  if(!rows.length)throw Error("新方式の録音データを1件以上登録してください。");
  const shuffled=rows.slice().sort(()=>Math.random()-.5),hasValidation=shuffled.length>=5;
@@ -474,16 +474,16 @@ $("train").onclick=async()=>{try{
  else{$("evalCer").textContent="検証データ不足";$("evalDetail").textContent="最低5件の録音データを登録すると、学習データと検証データを分離してCERを計測します。";}
  log("[CTC TRAIN] "+epochs+" epochs; train loss="+result.loss.toFixed(4)+"; SpecAugment="+augmentation.toFixed(2));
  if(evaluation)log("[EVAL] held-out CER="+(evaluation.cer*100).toFixed(2)+"%; samples="+evaluation.count);
- }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
+ }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}}
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,width=Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),lmWeight=Math.max(0,Math.min(2,Number($("lmWeight").value)||0)),text=ctcBeamSearchDecode(p,model.vocabulary,model.blankId,width,model.languageModel,lmWeight);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Prefix Beam Search · beam width "+width+" · 信頼度は未校正です。";log("[CTC BEAM] width="+width+" result="+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
-(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-bigru-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();await refreshAutoPanel();log("[DB] Local IndexedDB v2 ready (samples, clips, speakers).")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-bigru-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();await refreshAutoPanel();log("[DB] Local IndexedDB v2 ready (samples, clips, speakers).");scheduleAutomaticTraining()}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
 
 /* NASR_AUTO_CAPTURE_V1 — opt-in local audio collection and speaker clustering */
 const CLIP_STORE="clips",SPEAKER_STORE="speakers";
 let autoCollectEnabled=localStorage.getItem("nasr-auto-collect")==="1";
 let autoPseudoEnabled=localStorage.getItem("nasr-auto-pseudo")==="1";
-let autoTrainEnabled=localStorage.getItem("nasr-auto-train")==="1";
+let autoTrainEnabled=true;
 let autoTraining=false;
 function objectStore(name,mode){return db.transaction(name,mode).objectStore(name)}
 function storeAdd(name,item){return new Promise((resolve,reject)=>{const q=objectStore(name,"readwrite").add(item);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
@@ -556,10 +556,10 @@ async function refreshAutoPanel(){
   el.append(span);$("speakerCaptions").append(el);
  }
 }
-$("autoCollect").checked=autoCollectEnabled;$("autoPseudo").checked=autoPseudoEnabled;$("autoTrain").checked=autoTrainEnabled;
+$("autoCollect").checked=autoCollectEnabled;$("autoPseudo").checked=autoPseudoEnabled;
 $("autoCollect").addEventListener("change",e=>{autoCollectEnabled=e.target.checked;localStorage.setItem("nasr-auto-collect",autoCollectEnabled?"1":"0");refreshAutoPanel();log("[AUTO] Local audio collection "+(autoCollectEnabled?"enabled":"disabled")+".")});
 $("autoPseudo").addEventListener("change",e=>{autoPseudoEnabled=e.target.checked;localStorage.setItem("nasr-auto-pseudo",autoPseudoEnabled?"1":"0");log("[AUTO] Pseudo-label candidate generation "+(autoPseudoEnabled?"enabled":"disabled")+".")});
-$("autoTrain").addEventListener("change",e=>{autoTrainEnabled=e.target.checked;localStorage.setItem("nasr-auto-train",autoTrainEnabled?"1":"0");log("[AUTO] Background retraining "+(autoTrainEnabled?"enabled":"disabled")+".");if(autoTrainEnabled)maybeAutoLearn().catch(err=>log("[AUTO TRAIN ERROR] "+err.message))});
+
 $("deleteClips").onclick=async()=>{if(!confirm("自動収集した音声・疑似ラベル・話者クラスタをすべて削除しますか？"))return;await storeClear(CLIP_STORE);await storeClear(SPEAKER_STORE);await refreshAutoPanel();log("[AUTO] All collected clips and speaker clusters deleted.")};
 async function maybeAutoLearn(){
  if(autoTraining||!autoTrainEnabled||!autoPseudoEnabled||!model||model.kind!=="nasr-ctc-bigru-v1")return;
@@ -586,6 +586,34 @@ async function maybeAutoLearn(){
   else log("[AUTO TRAIN] Candidate rejected; held-out CER would regress ("+(baseline.cer*100).toFixed(2)+"% → "+(after.cer*100).toFixed(2)+"%).");
   localStorage.setItem("nasr-auto-train-at",String(now));
  }finally{autoTraining=false;await refreshAutoPanel()}
+}
+let automaticTrainingQueued=false;
+function scheduleAutomaticTraining(){
+ if(automaticTrainingQueued)return;automaticTrainingQueued=true;
+ setTimeout(()=>{automaticTrainingQueued=false;automaticTrainFromLabeledData().catch(e=>log("[AUTO TRAIN ERROR] "+e.message))},250);
+}
+async function automaticTrainFromLabeledData(){
+ const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length&&!r.isPseudo);
+ if(rows.length<5){$("autoTrainStatus").textContent="自動学習待機中："+rows.length+"/5件";return}
+ const signature=rows.map(r=>r.id+":"+r.createdAt).join("|");
+ if(localStorage.getItem("nasr-auto-trained-signature")===signature)return;
+ $("autoTrainStatus").textContent="自動学習中…（"+rows.length+"件）";$("modelState").textContent="自動学習中";$("train").disabled=true;
+ try{
+  const shuffled=rows.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+  const validationRows=shuffled.length>=5?shuffled.slice(0,Math.max(1,Math.floor(shuffled.length*.2))):[];
+  const trainingRows=validationRows.length?shuffled.slice(validationRows.length):shuffled;
+  const vocabulary=buildVocabulary(trainingRows.map(r=>r.label));
+  const xs=trainingRows.map(r=>r.sequence),ys=trainingRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
+  const validationXs=validationRows.map(r=>r.sequence),validationYs=validationRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
+  const previous=model,epochs=20,augmentation=.15;
+  const result=trainCTC(xs,ys,vocabulary,epochs,augmentation,validationXs,validationYs,5,3);
+  result.m.languageModel=buildCharacterLanguageModel(trainingRows.map(r=>r.label),vocabulary);
+  const candidate={...result.m,featureVersion:2,tokenizerVersion:1};
+  let accepted=true,baseline=null,candidateEval=null;
+  if(previous&&previous.kind==="nasr-ctc-bigru-v1"&&validationRows.length){baseline=evaluateModel(previous,validationRows,8,0);candidateEval=evaluateModel(candidate,validationRows,8,0);accepted=baseline.cer===null||candidateEval.cer===null||candidateEval.cer<=baseline.cer+.005;}
+  if(accepted){model=candidate;localStorage.setItem("nasr-model-v1",JSON.stringify(model));localStorage.setItem("nasr-auto-trained-signature",signature);$("modelState").textContent="自動学習済";$("recognize").disabled=!lastAudio;$("autoTrainStatus").textContent="自動学習完了："+rows.length+"件 / "+result.epochsRun+" epoch";log("[AUTO TRAIN] Completed; samples="+rows.length+"; best epoch="+result.bestEpoch);}
+  else{$("autoTrainStatus").textContent="候補モデルを不採用（検証CER悪化）";log("[AUTO TRAIN] Candidate rejected by held-out CER regression guard.");}
+ }finally{$("train").disabled=false;}
 }
 </script>
 </body></html>
