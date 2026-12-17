@@ -133,6 +133,8 @@ def main() -> None:
     archive = np.load(args.data, allow_pickle=True)
     sequences = [np.asarray(item, dtype=np.float32) for item in archive["sequences"]]
     texts = [normalize(str(item)) for item in archive["texts"]]
+    source_ids = [str(item) for item in archive["source_ids"]] if "source_ids" in archive.files else ["unknown"] * len(texts)
+    source_counts = {"google/fleurs": sum(not item.startswith("reazonspeech:") for item in source_ids), "reazon-research/reazonspeech": sum(item.startswith("reazonspeech:") for item in source_ids)}
     if len(sequences) != len(texts) or len(texts) < 20:
         raise RuntimeError("Training data is incomplete; expected at least 20 paired examples.")
     vocab_set = {token for text in texts for token in tokens(text)}
@@ -228,10 +230,11 @@ def main() -> None:
         "tokenizerVersion": 1,
         "languageModel": build_lm([texts[i] for i in training_indices], vocabulary),
         "training": {
-            "dataset": "google/fleurs",
-            "config": "ja_jp",
-            "split": "train",
-            "license": "CC-BY-4.0",
+            "dataset": "mixed",
+            "datasets": [
+                {"name": "google/fleurs", "config": "ja_jp", "license": "CC-BY-4.0", "examples": source_counts["google/fleurs"]},
+                {"name": "reazon-research/reazonspeech", "config": "tiny", "license": "CDLA-Sharing-1.0", "examples": source_counts["reazon-research/reazonspeech"], "use_restriction": "Japanese Copyright Act Article 30-4 only"}
+            ],
             "examples": len(texts),
             "epochs_run": len(history),
             "best_validation_ctc_loss": best_validation,
