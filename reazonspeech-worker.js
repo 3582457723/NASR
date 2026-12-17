@@ -3,13 +3,18 @@
 const assetRoot = new URL("./vendor/reazonspeech/", self.location.href);
 let vad, recognizer, ready = false, session = null, failed = false;
 const RATE = 16000, FRAME = 512;
+const PAD = Math.round(RATE * .9); // ReazonSpeech's official transcribe() uses 0.9 s on both ends.
+const HARD_LIMIT = Math.ceil(5.5 * RATE / FRAME);
+const PREVIEW_AT = Math.ceil(2 * RATE / FRAME);
+const PRE_ROLL = Math.ceil(.45 * RATE / FRAME);
+const OVERLAP = Math.round(.32 * RATE);
+let averageRtf = null;
 function send(type, fields = {}) { self.postMessage({type, ...fields}); }
 function fail(error) {
   if (failed) return;
   failed = true;
   send("error", {message: String(error?.message || error)});
 }
-// The upstream runtime is a classic Emscripten script, not an ES module.
 var Module = {
   locateFile: name => new URL(name, assetRoot).href,
   setStatus: status => { if (status) send("progress", {status}); },
@@ -22,10 +27,11 @@ var Module = {
           transducer: {encoder: "./transducer-encoder.onnx", decoder: "./transducer-decoder.onnx", joiner: "./transducer-joiner.onnx"},
           modelType: "transducer", tokens: "./tokens.txt", numThreads: 1, provider: "cpu", debug: 0
         },
-        decodingMethod: "greedy_search"
+        // Two hypotheses rather than greedy-only search: bound the decoder overhead.
+        decodingMethod: "modified_beam_search", maxActivePaths: 2
       }, Module);
       vad = createVad(Module, {
-        sileroVad: {model: "./silero_vad.onnx", threshold: 0.50, minSilenceDuration: .45, minSpeechDuration: .25, maxSpeechDuration: 8, windowSize: FRAME},
+        sileroVad: {model: "./silero_vad.onnx", threshold: .50, minSilenceDuration: .27, minSpeechDuration: .18, maxSpeechDuration: 6, windowSize: FRAME},
         sampleRate: RATE, numThreads: 1, provider: "cpu", debug: 0, bufferSizeInSeconds: 30
       });
       if (!recognizer.handle || !vad.handle) throw new Error("認識モデルを初期化できませんでした");
@@ -34,36 +40,130 @@ var Module = {
     } catch (error) { fail(error); }
   }
 };
-function decodeSegments() {
+function padded(samples, preceding = null) {
+  const n = preceding?.length || 0;
+  const input = new Float32Array(PAD + n + samples.length + PAD);
+  if (n) input.set(preceding, PAD);
+  input.set(samples, PAD + n);
+  return input;
+}
+function decode(samples, preceding = null) {
+  const input = padded(samples, preceding);
+  const start = performance.now();
+  const stream = recognizer.createStream();
+  try {
+    stream.acceptWaveform(RATE, input);
+    recognizer.decode(stream);
+    const text = String(recognizer.getResult(stream).text || "").trim();
+    const ms = performance.now() - start;
+    const rtf = ms / 1000 / (input.length / RATE);
+    averageRtf = averageRtf === null ? rtf : averageRtf * .7 + rtf * .3;
+    return {text, ms, rtf};
+  } finally { stream.free(); }
+}
+// Remove only a matching boundary, and only after a forced split.
+function trimOverlap(previous, next) {
+  const a = Array.from(previous), b = Array.from(next);
+  for (let n = Math.min(12, a.length, b.length); n >= 2; n--) {
+    if (a.slice(-n).join("") === b.slice(0,n).join("")) return b.slice(n).join("");
+  }
+  return next;
+}
+function decodeSegments(forced = false) {
+  let count = 0;
   while (!vad.isEmpty()) {
     const segment = vad.front();
     vad.pop();
     if (!segment.samples.length) continue;
-    const stream = recognizer.createStream();
-    try {
-      stream.acceptWaveform(RATE, segment.samples);
-      recognizer.decode(stream);
-      const text = String(recognizer.getResult(stream).text || "").trim();
-      if (text) send("text", {id: session.id, text});
-    } finally { stream.free(); }
+    const tail = session.tail;
+    const neighboring = tail && Number.isFinite(segment.start) &&
+      Math.abs(segment.start - tail.end) < RATE * .45;
+    const result = decode(segment.samples, neighboring ? tail.audio : null);
+    if (neighboring) result.text = trimOverlap(tail.text, result.text);
+    send("text", {id: session.id, text: result.text, ms: result.ms, rtf: result.rtf,
+      audioSeconds: segment.samples.length / RATE, forced});
+    session.tail = forced && result.text && Number.isFinite(segment.start) ?
+      {audio: segment.samples.slice(-OVERLAP), text: result.text, end: segment.start + segment.samples.length} : null;
+    count++;
   }
+  if (count) {
+    session.previewFrames = [];
+    session.previewSent = false;
+    session.speechFrames = 0;
+  }
+  return count;
+}
+function mergeFrames(frames) {
+  const joined = new Float32Array(frames.length * FRAME);
+  frames.forEach((f, i) => joined.set(f, i * FRAME));
+  return joined;
+}
+function speechState(detecting) {
+  if (detecting === session.detecting) return;
+  session.detecting = detecting;
+  send("speech", {id: session.id, detecting});
+}
+function processFrame() {
+  vad.acceptWaveform(session.frame);
+  session.used = 0;
+  decodeSegments();
+  const detecting = vad.isDetected();
+  if (detecting && !session.detecting) {
+    session.speechFrames = 0;
+    session.previewSent = false;
+    session.previewFrames = session.preRoll.slice();
+  }
+  if (detecting) {
+    session.speechFrames++;
+    // Retain at most one short prefix for an optional provisional subtitle.
+    if (!session.previewSent && session.previewFrames.length < PRE_ROLL + PREVIEW_AT + 1)
+      session.previewFrames.push(session.frame.slice());
+    if (session.speechFrames >= HARD_LIMIT) {
+      // The upstream maxSpeechDuration setting only changes VAD thresholds.
+      // Force a boundary for very long uninterrupted speech, retaining a small audio overlap.
+      vad.flush();
+      decodeSegments(true);
+      session.preRoll = [];
+      speechState(false);
+      return;
+    }
+    // Only fast devices with an already measured RTF get a speculative decode.
+    // Slow devices perform exactly one decode per utterance.
+    if (!session.previewSent && session.speechFrames >= PREVIEW_AT &&
+        averageRtf !== null && averageRtf * (session.previewFrames.length * FRAME / RATE + 1.8) < .65 &&
+        session.lag < 180 && session.queuedSeconds < .45 && !session.tail) {
+      session.previewSent = true;
+      const result = decode(mergeFrames(session.previewFrames));
+      session.previewFrames = [];
+      if (result.text) send("preview", {id: session.id, text: result.text});
+    }
+  } else {
+    session.speechFrames = 0;
+    session.previewFrames = [];
+    session.previewSent = false;
+  }
+  speechState(detecting);
+  session.preRoll.push(session.frame.slice());
+  if (session.preRoll.length > PRE_ROLL) session.preRoll.shift();
 }
 function pushSample(value) {
   session.frame[session.used++] = value;
-  if (session.used === FRAME) {
-    vad.acceptWaveform(session.frame);
-    session.used = 0;
-    decodeSegments();
-    const detecting = vad.isDetected();
-    if (detecting !== session.detecting) {
-      session.detecting = detecting;
-      send("speech", {id: session.id, detecting});
-    }
-  }
+  if (session.used === FRAME) processFrame();
 }
-// Area averaging keeps the rate conversion continuous across microphone buffers.
 function acceptAudio(samples, sampleRate) {
   if (!Number.isFinite(sampleRate) || sampleRate < RATE) throw new Error("対応していないマイクのサンプルレート: " + sampleRate);
+  if (sampleRate === RATE && session.phase === 0) {
+    // The usual 16 kHz path uses bulk typed-array copies, avoiding JS loops for each sample.
+    let offset = 0;
+    while (offset < samples.length) {
+      const n = Math.min(FRAME - session.used, samples.length - offset);
+      session.frame.set(samples.subarray(offset, offset + n), session.used);
+      session.used += n;
+      offset += n;
+      if (session.used === FRAME) processFrame();
+    }
+    return;
+  }
   const step = RATE / sampleRate;
   for (const sample of samples) {
     let remaining = step;
@@ -84,16 +184,20 @@ self.onmessage = ({data}) => {
   try {
     if (data.type === "begin") {
       vad.reset();
-      session = {id: data.id, frame: new Float32Array(FRAME), used: 0, phase: 0, sum: 0, detecting: false};
+      session = {id: data.id, frame: new Float32Array(FRAME), used: 0, phase: 0, sum: 0, detecting: false,
+        speechFrames: 0, preRoll: [], previewFrames: [], previewSent: false, tail: null, lag: Infinity, queuedSeconds: Infinity};
       send("begun", {id: data.id});
     } else if (session && session.id === data.id && data.type === "audio") {
+      session.lag = Number.isFinite(data.sentAt) ? Math.max(0, Date.now() - data.sentAt) : Infinity;
+      session.queuedSeconds = Number.isFinite(data.queuedSeconds) ? data.queuedSeconds : Infinity;
       acceptAudio(data.samples, data.sampleRate);
       send("ack", {id: data.id, seconds: data.samples.length / data.sampleRate});
     } else if (session && session.id === data.id && data.type === "finish") {
+      session.lag = Infinity; // no speculative work while finishing
       if (session.phase > 1e-9) pushSample(session.sum / session.phase);
       if (session.used) {
         session.frame.fill(0, session.used);
-        vad.acceptWaveform(session.frame);
+        processFrame();
       }
       vad.flush();
       decodeSegments();

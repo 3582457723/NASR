@@ -7,6 +7,7 @@ on:
       - 'index.html'
       - 'reazonspeech-*.js'
       - 'tools/prepare_reazonspeech.py'
+      - 'tools/test_reazonspeech_worker.cjs'
       - '.github/workflows/deploy-reazonspeech.yml'
       - 'README.md'
 permissions:
