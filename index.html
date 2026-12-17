@@ -35,12 +35,13 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <div class="field"><label>データ拡張強度</label><input id="augmentation" type="number" min="0" max="1" step="0.05" value="0.25"><span class="hint">0で無効。0.1〜0.4程度から試してください。ノイズ・時間マスク・周波数マスクを学習時のみ適用します。</span></div>
 <div class="toolbar"><button class="btn primary" id="train" disabled>モデルを学習</button><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
 <div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">CTCモデルを学習してください。</small></div>
-<div class="result"><small>日本語トークナイザー / TOKENIZER PREVIEW</small><div class="big" id="tokenPreview" style="font-size:15px">正解テキストを登録すると文字単位に分割されます。</div><small>Unicode書記素クラスタ単位。未知文字は UNK に変換します。</small></div>\n<div class="log" id="log">[NASR] Engine initialized.
+<div class="result"><small>日本語トークナイザー / TOKENIZER PREVIEW</small><div class="big" id="tokenPreview" style="font-size:15px">正解テキストを登録すると文字単位に分割されます。</div><small>Unicode書記素クラスタ単位。未知文字は UNK に変換します。</small></div>
+<div class="result"><small>評価エンジン / MODEL EVALUATION</small><div class="big" id="evalCer" style="font-size:18px">未評価</div><small id="evalDetail">サンプルが5件以上ある場合、学習用と検証用に分割して評価します。</small><div id="lossHistory" class="hint" style="margin-top:8px">学習履歴はまだありません。</div></div>\n<div class="log" id="log">[NASR] Engine initialized.
 [LOCAL] External API: disabled
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 0.8.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 0.9.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -306,8 +307,7 @@ function ctcBeamSearchDecode(probabilities,vocabulary,blankId=1,beamWidth=8,lang
  return best?decodeTokens(best.prefix,vocabulary):"";
 }
 function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25){
- const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary),lr=.0008;
- let averageLoss=0;
+ const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary),lr=.0008,history=[];
  for(let ep=0;ep<epochs;ep++){
   let total=0,used=0;
   const order=sequences.map((_,i)=>i).sort(()=>Math.random()-.5);
@@ -343,16 +343,62 @@ function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25)
     for(let k=0;k<m.hiddenSize;k++)m.whh[j][k]-=lr*gWhh[j][k]*scale;
    }
   }
-  averageLoss=total/Math.max(1,used);
+  history.push(total/Math.max(1,used));
  }
- return {m,loss:averageLoss};
+ return {m,history,loss:history[history.length-1]||0};
 }
+function levenshteinDistance(a,b){
+ const x=tokenizeJapanese(a),y=tokenizeJapanese(b);
+ let previous=Array.from({length:y.length+1},(_,i)=>i);
+ for(let i=1;i<=x.length;i++){
+  const current=[i];
+  for(let j=1;j<=y.length;j++)current[j]=Math.min(current[j-1]+1,previous[j]+1,previous[j-1]+(x[i-1]===y[j-1]?0:1));
+  previous=current;
+ }
+ return previous[y.length];
+}
+function calculateCER(reference,hypothesis){
+ const length=tokenizeJapanese(reference).length;
+ return length?levenshteinDistance(reference,hypothesis)/length:0;
+}
+function evaluateModel(m,rows,beamWidth=8,lmWeight=0.25){
+ let errors=0,characters=0,totalLoss=0,lossCount=0;
+ for(const row of rows){
+  const target=tokenizeJapanese(row.label),probabilities=forwardFrameSequence(row.sequence,m).probabilities;
+  const hypothesis=ctcBeamSearchDecode(probabilities,m.vocabulary,m.blankId,beamWidth,m.languageModel,lmWeight);
+  errors+=levenshteinDistance(row.label,hypothesis);characters+=target.length;
+  try{totalLoss+=ctcForwardBackward(probabilities,encodeTokens(target,m.vocabulary),m.blankId).loss;lossCount++}catch(_){}
+ }
+ return {cer:characters?errors/characters:null,errors,characters,meanLoss:lossCount?totalLoss/lossCount:null,count:rows.length};
+}
+
 async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Array.isArray(x.sequence)&&tokenizeJapanese(x.label).length);const labels=[...new Set(usable.map(x=>x.label))];refreshTokenizerPreview(rows);$("sampleCount").textContent=rows.length;$("phraseCount").textContent=labels.length;$("train").disabled=usable.length<1;$("samples").innerHTML="";if(!rows.length)$("samples").innerHTML='<div class="hint">学習データはまだありません。</div>';for(const s of rows){const el=document.createElement("div");el.className="sample";const span=document.createElement("span");span.textContent=s.label+" · "+s.duration.toFixed(1)+"s"+(Array.isArray(s.sequence)?"":" · 旧形式");const b=document.createElement("button");b.textContent="削除";b.onclick=async()=>{await deleteDB(s.id);await refresh()};el.append(span,b);$("samples").append(el)}}
 $("startMic").onclick=async()=>{try{await connectMic();$("startMic").disabled=true}catch(e){alert(e.message)}};
 $("record").onclick=async()=>{try{await beginRecording()}catch(e){alert(e.message)}};
 $("stopRecord").onclick=endRecording;
 $("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);const tokens=tokenizeJapanese(label);if(!tokens.length)throw Error("テキストを文字トークンに変換できませんでした。");await addToDB({label,tokens,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,tokenizerVersion:1,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";model=null;$("modelState").textContent="未学習";$("recognize").disabled=true;await refresh();log("[DATA] Added labeled sample: "+label)}catch(e){alert(e.message)}};
-$("train").onclick=async()=>{try{const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length);if(!rows.length)throw Error("新方式の録音データを1件以上登録してください。");const vocabulary=buildVocabulary(rows.map(r=>r.label)),xs=rows.map(r=>r.sequence),ys=rows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary)),epochs=Math.max(10,Math.min(300,Number($("epochs").value)||60));$("train").disabled=true;$("modelState").textContent="学習中";await new Promise(r=>setTimeout(r,30));const augmentation=Math.max(0,Math.min(1,Number($("augmentation").value)||0));const result=trainCTC(xs,ys,vocabulary,epochs,augmentation);model={...result.m,featureVersion:2,tokenizerVersion:1,languageModel:buildCharacterLanguageModel(rows.map(r=>r.label),vocabulary)};localStorage.setItem("nasr-model-v1",JSON.stringify(model));$("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;log("[CTC TRAIN] "+epochs+" epochs completed. mean loss="+result.loss.toFixed(4)+"; SpecAugment="+augmentation.toFixed(2));}catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
+$("train").onclick=async()=>{try{
+ const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length);
+ if(!rows.length)throw Error("新方式の録音データを1件以上登録してください。");
+ const shuffled=rows.slice().sort(()=>Math.random()-.5),hasValidation=shuffled.length>=5;
+ const validationRows=hasValidation?shuffled.slice(0,Math.max(1,Math.floor(shuffled.length*.2))):[];
+ const trainingRows=hasValidation?shuffled.slice(validationRows.length):shuffled;
+ const vocabulary=buildVocabulary(trainingRows.map(r=>r.label)),xs=trainingRows.map(r=>r.sequence),ys=trainingRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary)),epochs=Math.max(10,Math.min(300,Number($("epochs").value)||60));
+ $("train").disabled=true;$("modelState").textContent="学習中";$("evalCer").textContent="評価中";$("evalDetail").textContent=hasValidation?"学習 "+trainingRows.length+"件 / 検証 "+validationRows.length+"件":"サンプル5件未満のため検証分割なし。訓練データのみで学習します。";
+ await new Promise(r=>setTimeout(r,30));
+ const augmentation=Math.max(0,Math.min(1,Number($("augmentation").value)||0));
+ const result=trainCTC(xs,ys,vocabulary,epochs,augmentation);
+ result.m.languageModel=buildCharacterLanguageModel(trainingRows.map(r=>r.label),vocabulary);
+ model={...result.m,featureVersion:2,tokenizerVersion:1};
+ const evaluation=hasValidation?evaluateModel(model,validationRows,Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),Math.max(0,Math.min(2,Number($("lmWeight").value)||0))):null;
+ localStorage.setItem("nasr-model-v1",JSON.stringify(model));
+ $("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;
+ $("lossHistory").textContent="損失: "+result.history[0].toFixed(3)+" → "+result.loss.toFixed(3)+"（"+epochs+" epoch）";
+ if(evaluation&&evaluation.cer!==null){$("evalCer").textContent="CER "+(evaluation.cer*100).toFixed(1)+"%";$("evalDetail").textContent="検証 "+evaluation.count+"件 · 編集距離 "+evaluation.errors+" / 文字数 "+evaluation.characters+" · 検証損失 "+(evaluation.meanLoss??0).toFixed(3);}
+ else{$("evalCer").textContent="検証データ不足";$("evalDetail").textContent="最低5件の録音データを登録すると、学習データと検証データを分離してCERを計測します。";}
+ log("[CTC TRAIN] "+epochs+" epochs; train loss="+result.loss.toFixed(4)+"; SpecAugment="+augmentation.toFixed(2));
+ if(evaluation)log("[EVAL] held-out CER="+(evaluation.cer*100).toFixed(2)+"%; samples="+evaluation.count);
+ }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,width=Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),lmWeight=Math.max(0,Math.min(2,Number($("lmWeight").value)||0)),text=ctcBeamSearchDecode(p,model.vocabulary,model.blankId,width,model.languageModel,lmWeight);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Prefix Beam Search · beam width "+width+" · 信頼度は未校正です。";log("[CTC BEAM] width="+width+" result="+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
 (async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-rnn-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
