@@ -2,7 +2,7 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (0.8.0)
+## Current prototype (0.9.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
@@ -10,6 +10,7 @@
 - Trains a small unidirectional vanilla RNN to emit a token distribution at every acoustic frame.
 - Implements CTC forward-backward loss in log space, posterior-derived gradients, recurrent backpropagation through time, gradient clipping, CTC prefix beam search, and Japanese character 2-gram language-model score fusion.
 - Applies optional feature-domain SpecAugment during training: Gaussian feature noise, time masking, and feature-band masking. Augmentation is generated on the fly and never overwrites the original samples.
+- Reports per-epoch training CTC loss and evaluates character error rate (CER) on a held-out subset when at least five compatible recordings are available.
 - Stores audio features and labels in IndexedDB and model weights plus vocabulary in localStorage.
 - Performs feature extraction, training, and inference locally in the browser.
 
@@ -33,7 +34,7 @@ No API keys, remote inference endpoints, pretrained models, Whisper, or Web Spee
 
 ## Limitations
 
-This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. The character 2-gram model is trained only from the user's transcripts and can be biased by a small dataset. SpecAugment operates on extracted features (not raw waveforms) and is not a substitute for diverse real-world recordings. There is no phoneme model, streaming transcription, validation split, or calibrated confidence. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
+This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. The character 2-gram model is trained only from the user's transcripts and can be biased by a small dataset. SpecAugment operates on extracted features (not raw waveforms) and is not a substitute for diverse real-world recordings. There is no phoneme model, streaming transcription, or calibrated confidence. The validation subset is randomly sampled on each training run and is not a substitute for a carefully curated benchmark. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
 
 All learning data remains in the browser's local storage. Clearing site data removes it.
 
@@ -52,3 +53,13 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - The UI control **データ拡張強度** accepts 0–1; 0 disables augmentation. A modest value (for example 0.25) is a starting point, not a universally optimal setting.
 - Augmentation is generated per training sample and epoch. The original IndexedDB feature sequences are not modified, and inference does not apply augmentation.
 - This is a lightweight SpecAugment-inspired implementation, not a full waveform augmentation pipeline. Measure CER on held-out recordings before drawing conclusions about robustness.
+
+
+## Evaluation engine (0.9.0)
+
+- Implements Japanese grapheme-cluster Levenshtein distance and CER: character edit distance divided by the number of reference graphemes.
+- When at least five compatible recordings exist, each training run randomly reserves approximately 20% as a held-out validation subset; the remaining samples are used for acoustic training and character 2-gram language-model construction.
+- Validation decoding uses the configured CTC beam width and language-model weight. Validation sequences are not augmented.
+- Shows first-to-final epoch mean training CTC loss and held-out CER, edit count, reference character count, sample count, and validation CTC loss when the target is representable.
+- With fewer than five recordings, all compatible samples are used for training and the UI explicitly reports that held-out evaluation is unavailable.
+- The split is randomized per run and is not stratified by speaker or phrase. For reliable comparisons, record a larger, varied dataset and maintain a fixed external test set.
