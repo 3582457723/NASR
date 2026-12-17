@@ -1,3 +1,33 @@
+# NASR — ReazonSpeech temporary engine
+
+## 現行版
+
+音声認識は **ReazonSpeech k2 v2 (日本語 Zipformer) + sherpa-onnx WebAssembly 1.12.35** に一時切り替えています。Silero VADで発話区間を検出し、発話終了時または長い発話の区切りで字幕を追記します。Web Worker内で推論するため、UI操作と推論が分離されます。開始ボタンでモデルを読み込み、許可後にマイクを開始します。停止時に残りの字幕を確定し、マイクを解放します。
+
+- 認識用のデータセット取得・モデル学習・APIキーは不要です。
+- 音声はブラウザー内で処理し、外部送信・永続保存しません。
+- 自己学習・録音の自動収集・話者分別はこの暫定版では停止しています。独自モデルのコードと学習ツールは保管しています。
+- 初回は学習済みモデルとWASMの取得が必要です。上流の圧縮配布物は約144 MBで、展開後はさらに大きくなります。ブラウザーのメモリ・CPU次第で遅延が発生します。
+
+### 配置 (GitHub Pages)
+
+リポジトリの Settings → Pages → Build and deployment → Source を **GitHub Actions** に設定し、Actions の **Deploy NASR with ReazonSpeech** を実行してください。以降は該当コードの main ブランチへの push で自動配置します。学習用ワークフローは既存の研究用として独立しています。モデルを Git にコミットしません。
+
+### ローカル動作
+
+Python 3.11以上と curl が必要です。リポジトリ直下で以下を実行し、ブラウザーで http://localhost:8000/ を開きます。
+
+```sh
+python tools/prepare_reazonspeech.py
+python -m http.server 8000
+```
+
+使用する上流配布物・ライセンスは [NOTICE](tools/reazonspeech-NOTICE.txt) を参照してください。以前の自作エンジンは [research/legacy.html](research/legacy.html) と以下の研究記録に保存しています。
+
+---
+
+## 旧版の研究記録（現行UIには適用されません）
+
 # NASR
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.

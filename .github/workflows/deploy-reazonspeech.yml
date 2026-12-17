@@ -1,0 +1,65 @@
+name: Deploy NASR with ReazonSpeech
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'reazonspeech-*.js'
+      - 'tools/prepare_reazonspeech.py'
+      - '.github/workflows/deploy-reazonspeech.yml'
+      - 'README.md'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: nasr-pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download source at this commit (no git checkout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p source site
+          curl --fail --location --retry 3 --connect-timeout 30 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/tarball/${{ github.sha }}" \
+            -o source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1 -C source
+          cp source/index.html source/reazonspeech-*.js source/LICENSE site/
+          touch site/.nojekyll
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        id: engine-cache
+        with:
+          path: site/vendor/reazonspeech
+          key: reazonspeech-wasm-1.12.35-520364c1
+      - name: Download verified prebuilt engine and model
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: python source/tools/prepare_reazonspeech.py --output site/vendor/reazonspeech
+      - name: Add upstream license attribution
+        run: cp source/tools/reazonspeech-NOTICE.txt site/vendor/reazonspeech/NOTICE.txt
+      - name: JavaScript syntax checks
+        run: |
+          node --check site/reazonspeech-worker.js
+          node --check site/reazonspeech-live.js
+          cd source && node tools/test_reazonspeech_worker.cjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
