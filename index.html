@@ -185,6 +185,7 @@ function forwardFrameSequence(sequence,m,keepStates=false){
   }
   h=next;states.push(h);
   const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*h[j],m.by[i]));
+  if(logits.length>2){logits[0]=-1e9;logits[2]=-1e9;}
   probabilities.push(softmax(logits));
  }
  return keepStates?{states,probabilities}:{probabilities};
