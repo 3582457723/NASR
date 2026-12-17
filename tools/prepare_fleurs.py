@@ -13,6 +13,7 @@ import json
 import math
 import re
 from pathlib import Path
+from itertools import islice
 
 import numpy as np
 from datasets import Audio, load_dataset
@@ -91,21 +92,21 @@ def normalize_text(text: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="artifacts/fleurs-ja")
-    parser.add_argument("--limit", type=int, default=0, help="0 means the complete train split")
+    parser.add_argument("--limit", type=int, default=120, help="Maximum streamed examples (default: 120)")
     args = parser.parse_args()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
 
-    dataset = load_dataset(DATASET, CONFIG, split=SPLIT)
-    if args.limit > 0:
-        dataset = dataset.select(range(min(args.limit, len(dataset))))
+    dataset = load_dataset(DATASET, CONFIG, split=SPLIT, streaming=True)
     dataset = dataset.cast_column("audio", Audio(sampling_rate=SAMPLE_RATE))
+    # Stream only the requested number of records instead of downloading the full split.
+    rows = islice(dataset, max(1, args.limit)) if args.limit > 0 else iter(dataset)
 
     sequences: list[np.ndarray] = []
     texts: list[str] = []
     source_ids: list[str] = []
     skipped: list[dict[str, str]] = []
-    for index, row in enumerate(dataset):
+    for index, row in enumerate(rows):
         try:
             audio = row["audio"]
             sequence = extract_features(audio["array"], audio["sampling_rate"])
@@ -138,6 +139,8 @@ def main() -> None:
         "frame_length_ms": 25,
         "frame_hop_ms": 10,
         "examples_prepared": len(sequences),
+        "streaming": True,
+        "requested_limit": args.limit,
         "examples_skipped": len(skipped),
         "skipped": skipped,
         "text_field": "transcription",
