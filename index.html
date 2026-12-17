@@ -675,20 +675,39 @@ async function liveOnlineLearn(){
 }
 async function startLive(){
  if(liveActive)return;
- if(!stream)await connectMic();
- if(!model){$("liveModel").textContent="モデル未学習：学習済みモデルが必要です。";return}
- liveBuffer=[];liveBufferSize=0;liveFinalText="";$("liveTranscript").textContent="聞き取り中…";
- liveProcessor=audioCtx.createScriptProcessor(4096,1,1);source.connect(liveProcessor);liveProcessor.connect(audioCtx.destination);
- liveProcessor.onaudioprocess=e=>{
-  if(!liveActive)return;
-  const copy=new Float32Array(e.inputBuffer.getChannelData(0));liveBuffer.push(copy);liveBufferSize+=copy.length;
-  if(liveBufferSize>=audioCtx.sampleRate*LIVE_CHUNK_SECONDS&&!liveBusy){
-   const merged=new Float32Array(liveBufferSize);let offset=0;
-   for(const part of liveBuffer){merged.set(part,offset);offset+=part.length}
-   liveBuffer=[];liveBufferSize=0;liveProcessAudio(merged,audioCtx.sampleRate);
+ liveStatus("マイクへの接続を要求中…");
+ $("liveModel").textContent="ブラウザーのマイク許可を確認してください。";
+ try{
+  if(!stream)await connectMic();
+  if(!audioCtx)throw Error("AudioContextを初期化できませんでした。");
+  if(audioCtx.state==="suspended")await audioCtx.resume();
+  if(audioCtx.state!=="running")throw Error("音声処理を開始できません。ブラウザーの音声設定を確認してください。");
+  if(!model||model.kind!=="nasr-ctc-bigru-v1"){
+   liveStatus("モデル未準備");
+   $("liveModel").textContent="学習済みモデルがありません。音声認識モデルを読み込むまで文字起こしは開始できません。";
+   $("liveTranscript").textContent="認識モデルが未準備です。12.5MBの学習済みモデルを用意してから開始してください。";
+   return;
   }
- };
- liveActive=true;$("liveStart").disabled=true;$("liveStop").disabled=false;liveStatus("リアルタイム認識中",true);$("liveModel").textContent="ローカル推論中";
+  liveBuffer=[];liveBufferSize=0;liveFinalText="";$("liveTranscript").textContent="聞き取り中…";
+  liveProcessor=audioCtx.createScriptProcessor(4096,1,1);
+  source.connect(liveProcessor);liveProcessor.connect(audioCtx.destination);
+  liveProcessor.onaudioprocess=e=>{
+   if(!liveActive)return;
+   const input=e.inputBuffer.getChannelData(0),output=e.outputBuffer.getChannelData(0);
+   output.set(input);
+   const copy=new Float32Array(input);liveBuffer.push(copy);liveBufferSize+=copy.length;
+   if(liveBufferSize>=audioCtx.sampleRate*LIVE_CHUNK_SECONDS&&!liveBusy){
+    const merged=new Float32Array(liveBufferSize);let offset=0;
+    for(const part of liveBuffer){merged.set(part,offset);offset+=part.length}
+    liveBuffer=[];liveBufferSize=0;liveProcessAudio(merged,audioCtx.sampleRate);
+   }
+  };
+  liveActive=true;$("liveStart").disabled=true;$("liveStop").disabled=false;
+  liveStatus("リアルタイム認識中",true);$("liveModel").textContent="ローカル推論中";
+ }catch(error){
+  liveStatus("開始失敗");$("liveModel").textContent=error.message;
+  $("liveStart").disabled=false;$("liveStop").disabled=true;throw error;
+ }
 }
 function stopLive(){
  liveActive=false;
@@ -696,7 +715,7 @@ function stopLive(){
  $("liveStart").disabled=false;$("liveStop").disabled=true;liveStatus("停止中");
  if(liveBufferSize&&!liveBusy){const merged=new Float32Array(liveBufferSize);let o=0;for(const p of liveBuffer){merged.set(p,o);o+=p.length}liveBuffer=[];liveBufferSize=0;liveProcessAudio(merged,audioCtx.sampleRate)}
 }
-$("liveStart").addEventListener("click",()=>startLive().catch(e=>{liveStatus("開始できません");$("liveModel").textContent=e.message}));
+$("liveStart").addEventListener("click",()=>startLive().catch(e=>{liveStatus("開始失敗");$("liveModel").textContent=e.message;$("liveTranscript").textContent="開始できませんでした："+e.message}));
 $("liveStop").addEventListener("click",stopLive);
 window.addEventListener("beforeunload",()=>{stopLive();if(stream)stream.getTracks().forEach(t=>t.stop())});
 $("liveModel").textContent=model?"ローカルモデル準備完了":"学習済みモデル未検出";
