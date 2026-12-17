@@ -2,12 +2,12 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (1.0.0)
+## Current prototype (1.1.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
 - Tokenizes Japanese transcripts into Unicode grapheme clusters and builds a vocabulary from locally stored transcripts.
-- Trains a small unidirectional vanilla RNN to emit a token distribution at every acoustic frame.
+- Trains a custom bidirectional vanilla RNN (separate forward and backward recurrent layers) to emit a token distribution at every acoustic frame. The two directional hidden states are concatenated before the CTC output layer.
 - Implements CTC forward-backward loss in log space, posterior-derived gradients, recurrent backpropagation through time, gradient clipping, CTC prefix beam search, and Japanese character 2-gram language-model score fusion.
 - Applies optional feature-domain SpecAugment during training: Gaussian feature noise, time masking, and feature-band masking. Augmentation is generated on the fly and never overwrites the original samples.
 - Reports per-epoch training CTC loss and evaluates character error rate (CER) on a held-out subset when at least five compatible recordings are available.
@@ -36,7 +36,7 @@ No API keys, remote inference endpoints, pretrained models, Whisper, or Web Spee
 
 ## Limitations
 
-This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. The character 2-gram model is trained only from the user's transcripts and can be biased by a small dataset. SpecAugment operates on extracted features (not raw waveforms) and is not a substitute for diverse real-world recordings. There is no phoneme model, streaming transcription, or calibrated confidence. The validation subset is randomly sampled on each training run and is not a substitute for a carefully curated benchmark. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
+This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small bidirectional RNN trained with plain SGD and CTC prefix beam search. The character 2-gram model is trained only from the user's transcripts and can be biased by a small dataset. SpecAugment operates on extracted features (not raw waveforms) and is not a substitute for diverse real-world recordings. There is no phoneme model, streaming transcription, or calibrated confidence. The validation subset is randomly sampled on each training run and is not a substitute for a carefully curated benchmark. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
 
 All learning data remains in the browser's local storage. Clearing site data removes it.
 
@@ -74,3 +74,12 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - With a held-out validation subset, both best-checkpoint selection and early stopping use mean validation CTC loss. If no validation subset exists (fewer than five recordings), training loss is used instead; this can overfit and should not be interpreted as a generalization measure.
 - The model restored and saved after training is the best checkpoint observed during the run, not necessarily the final epoch.
 - Validation targets that cannot form a valid CTC alignment are skipped in the validation-loss average; CER evaluation remains a separate decoding-based measure.
+
+
+## Bidirectional acoustic model (1.1.0)
+
+- The acoustic encoder now has two independently parameterized vanilla RNN paths: a forward recurrence over earlier-to-later frames and a backward recurrence over later-to-earlier frames.
+- At each frame, the two hidden states are concatenated and passed to the shared token projection and softmax layer before CTC decoding.
+- Backpropagation computes gradients through both recurrent paths, including their separate input weights, recurrent weights, and biases. Global gradient clipping is applied across both paths and the output layer.
+- This is a full-utterance bidirectional model: it uses future frames and therefore is not a streaming/zero-lookahead recognizer.
+- Model format changed to `nasr-ctc-birnn-v1`. Older unidirectional model weights are cleared on load and must be retrained; the locally stored recording features remain available.
