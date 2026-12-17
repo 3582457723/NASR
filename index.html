@@ -11,9 +11,9 @@
 header{max-width:1180px;margin:auto;padding:28px 24px 18px;display:flex;align-items:center;justify-content:space-between;gap:16px}.brand{display:flex;align-items:center;gap:13px}.mark{width:43px;height:43px;border:1px solid #36795b;border-radius:14px;display:grid;place-items:center;color:var(--green);font-weight:800;font-size:19px;background:#10251c}.brand h1{font-size:19px;letter-spacing:.08em;margin:0}.brand p{margin:0;color:var(--muted);font-size:11px;letter-spacing:.1em}.status{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}.dot{width:8px;height:8px;border-radius:50%;background:#66776e}.dot.on{background:var(--green);box-shadow:0 0 12px var(--green)}
 main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28px}.eyebrow{color:var(--green);font-size:11px;letter-spacing:.2em;font-weight:700}.hero h2{font-size:clamp(25px,4vw,38px);line-height:1.25;margin:8px 0}.hero p{color:var(--muted);max-width:730px;margin:0}
 .grid{display:grid;grid-template-columns:1.15fr .85fr;gap:16px}.panel{background:linear-gradient(145deg,#102019,#0b1512);border:1px solid var(--line);border-radius:20px;padding:20px;min-width:0}.panel h3{font-size:15px;margin:0 0 5px}.sub{font-size:12px;color:var(--muted);margin:0 0 18px}.toolbar{display:flex;gap:9px;flex-wrap:wrap;align-items:center}.btn{border:1px solid #315b47;background:#142b20;color:var(--text);border-radius:11px;padding:10px 14px;font:inherit;font-size:13px;cursor:pointer;transition:.15s}.btn:hover{border-color:var(--green);transform:translateY(-1px)}.btn.primary{background:linear-gradient(120deg,#1b9b67,#126b4b);border-color:#35c88b;color:white;font-weight:700}.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}.btn.danger{border-color:#704141;background:#291616}.meter{height:110px;background:#08110e;border:1px solid #1b3027;border-radius:13px;margin:15px 0;overflow:hidden;position:relative}.meter canvas{width:100%;height:100%;display:block}.meter-label{position:absolute;right:12px;top:8px;color:#72917f;font-size:10px;letter-spacing:.12em}
-.field{display:grid;gap:6px;margin:14px 0}.field label{font-size:12px;color:#b5cbbd}.field input{width:100%;background:#08130f;border:1px solid #294336;color:var(--text);padding:11px 12px;border-radius:10px;font:inherit;outline:none}.field input:focus{border-color:var(--green)}.hint{font-size:11px;color:var(--muted)}.result{background:#08130f;border:1px solid #20392d;border-radius:13px;padding:15px;min-height:90px;margin-top:12px}.result .big{font-size:21px;font-weight:700;color:var(--green);overflow-wrap:anywhere}.result small{color:var(--muted)}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:14px}.stat{background:#0a1511;border:1px solid #1e3529;border-radius:12px;padding:11px}.stat b{font-size:20px;display:block;color:var(--green)}.stat span{font-size:10px;color:var(--muted)}
+.field{display:grid;gap:6px;margin:14px 0}.field label{font-size:12px;color:#b5cbbd}.field input{width:100%;background:#08130f;border:1px solid #294336;color:var(--text);padding:11px 12px;border-radius:10px;font:inherit;outline:none}.field input:focus{border-color:var(--green)}.hint{font-size:11px;color:var(--muted)}.result{background:#08130f;border:1px solid #20392d;border-radius:13px;padding:15px;min-height:90px;margin-top:12px}.result .big{font-size:21px;font-weight:700;color:var(--green);overflow-wrap:anywhere}.result small{color:var(--muted)}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-top:14px}.stat{background:#0a1511;border:1px solid #1e3529;border-radius:12px;padding:11px}.stat b{font-size:20px;display:block;color:var(--green)}.stat span{font-size:10px;color:var(--muted)}
 .dataset{margin-top:16px}.samples{display:grid;gap:7px;max-height:210px;overflow:auto}.sample{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#0a1511;border:1px solid #1e3529;border-radius:10px;padding:9px 11px;font-size:12px}.sample span{overflow-wrap:anywhere}.sample button{border:0;background:none;color:var(--red);cursor:pointer}.notice{margin-top:16px;border:1px solid #5a4827;background:#211c10;color:#e9d8ae;border-radius:12px;padding:12px 14px;font-size:12px}.log{font:11px/1.7 ui-monospace,monospace;color:#8fa99a;max-height:100px;overflow:auto;margin-top:12px;white-space:pre-wrap}.footer{margin-top:25px;color:#668273;font-size:11px;text-align:center}
-@media(max-width:780px){.grid{grid-template-columns:1fr}header{padding:20px 17px}main{padding:8px 17px 40px}.hero{padding-top:20px}}
+@media(max-width:780px){.stats{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}header{padding:20px 17px}main{padding:8px 17px 40px}.hero{padding-top:20px}}
 </style>
 </head>
 <body>
@@ -29,17 +29,17 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <div class="notice">最初は認識できるフレーズが登録されていません。同じフレーズを複数回、異なる話し方でも録音すると識別精度の改善に役立ちます。</div>
 <div class="dataset"><h3>学習データ</h3><p class="sub">このブラウザ内に保存されます。旧形式のサンプルは「旧形式」と表示され、新モデルの学習対象外です。</p><div class="samples" id="samples"><div class="hint">学習データはまだありません。</div></div></div>
 </section>
-<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">フレーム列を順番に処理する独自RNNで、登録済みフレーズの分類モデルを学習します。</p>
-<div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div></div>
+<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。現在のRNNは引き続きフレーズ分類を行います。</p>
+<div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div><div class="stat"><b id="tokenCount">0</b><span>文字トークン</span></div></div>
 <div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="1000" step="10" value="180"></div>
 <div class="toolbar"><button class="btn primary" id="train" disabled>モデルを学習</button><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
 <div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">音声を録音してモデルを学習してください。</small></div>
-<div class="log" id="log">[NASR] Engine initialized.
+<div class="result"><small>日本語トークナイザー / TOKENIZER PREVIEW</small><div class="big" id="tokenPreview" style="font-size:15px">正解テキストを登録すると文字単位に分割されます。</div><small>Unicode書記素クラスタ単位。未知文字は UNK に変換します。</small></div>\n<div class="log" id="log">[NASR] Engine initialized.
 [LOCAL] External API: disabled
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 0.3.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 0.4.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -52,6 +52,37 @@ function tx(mode){return db.transaction(STORE,mode).objectStore(STORE)}
 function allSamples(){return new Promise((resolve,reject)=>{const r=tx("readonly").getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function addToDB(item){return new Promise((resolve,reject)=>{const r=tx("readwrite").add(item);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function deleteDB(id){return new Promise((resolve,reject)=>{const r=tx("readwrite").delete(id);r.onsuccess=resolve;r.onerror=()=>reject(r.error)})}
+// Japanese character tokenizer foundation. It uses grapheme clusters rather than bytes.
+const TOKEN_PAD="<pad>",TOKEN_BLANK="<blank>",TOKEN_UNK="<unk>";
+function tokenizeJapanese(text){
+ const normalized=String(text??"").normalize("NFKC").replace(/[\\t\\r\\n ]+/g," ").trim();
+ if(!normalized)return [];
+ if(typeof Intl!=="undefined"&&Intl.Segmenter){
+  const segmenter=new Intl.Segmenter("ja",{granularity:"grapheme"});
+  return Array.from(segmenter.segment(normalized),part=>part.segment);
+ }
+ return Array.from(normalized.matchAll(/\\P{M}\\p{M}*|\\p{M}+/gu),m=>m[0]);
+}
+function buildVocabulary(texts){
+ const symbols=new Set();
+ for(const text of texts)for(const token of tokenizeJapanese(text))symbols.add(token);
+ return [TOKEN_PAD,TOKEN_BLANK,TOKEN_UNK,...Array.from(symbols).sort((a,b)=>a.localeCompare(b,"ja"))];
+}
+function encodeTokens(tokens,vocabulary){
+ const ids=new Map(vocabulary.map((token,index)=>[token,index]));
+ const unknown=ids.get(TOKEN_UNK);
+ return tokens.map(token=>ids.has(token)?ids.get(token):unknown);
+}
+function decodeTokens(ids,vocabulary){
+ return ids.filter(id=>id>1&&id<vocabulary.length).map(id=>vocabulary[id]).join("");
+}
+function refreshTokenizerPreview(rows){
+ const texts=rows.map(row=>row.label),vocabulary=buildVocabulary(texts);
+ $("tokenCount").textContent=Math.max(0,vocabulary.length-3);
+ const preview=texts.length?tokenizeJapanese(texts[texts.length-1]).join(" · "):"正解テキストを登録すると文字単位に分割されます。";
+ $("tokenPreview").textContent=preview;
+ return vocabulary;
+}
 function draw(){if(!analyser)return;const c=$("wave"),ctx=c.getContext("2d"),w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio;const data=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(data);ctx.clearRect(0,0,w,h);ctx.strokeStyle="#55e6a5";ctx.lineWidth=2*devicePixelRatio;ctx.beginPath();for(let i=0;i<data.length;i++){const x=i/(data.length-1)*w,y=(data[i]/255)*h;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)}ctx.stroke();raf=requestAnimationFrame(draw)}
 async function connectMic(){if(!navigator.mediaDevices?.getUserMedia)throw Error("この環境ではマイクを利用できません。HTTPSまたはlocalhostで開いてください。");stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});audioCtx=new AudioContext();source=audioCtx.createMediaStreamSource(stream);analyser=audioCtx.createAnalyser();analyser.fftSize=2048;source.connect(analyser);$("micDot").classList.add("on");$("micStatus").textContent="マイク接続中";$("record").disabled=false;draw();log("[AUDIO] Microphone connected.");}
 function stopTracks(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;if(raf)cancelAnimationFrame(raf);$("micDot").classList.remove("on");$("micStatus").textContent="マイク未接続";$("record").disabled=true}
@@ -212,11 +243,11 @@ function trainNet(sequences,ys,labels,epochs){
  }
  return {m,loss};
 }
-async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Array.isArray(x.sequence)),labels=[...new Set(usable.map(x=>x.label))];$("sampleCount").textContent=rows.length;$("phraseCount").textContent=labels.length;$("train").disabled=usable.length<2||labels.length<2;$("samples").innerHTML="";if(!rows.length)$("samples").innerHTML='<div class="hint">学習データはまだありません。</div>';for(const s of rows){const el=document.createElement("div");el.className="sample";const span=document.createElement("span");span.textContent=s.label+" · "+s.duration.toFixed(1)+"s"+(Array.isArray(s.sequence)?"":" · 旧形式");const b=document.createElement("button");b.textContent="削除";b.onclick=async()=>{await deleteDB(s.id);await refresh()};el.append(span,b);$("samples").append(el)}}
+async function refresh(){const rows=await allSamples(),usable=rows.filter(x=>Array.isArray(x.sequence)),labels=[...new Set(usable.map(x=>x.label))];refreshTokenizerPreview(rows);$("sampleCount").textContent=rows.length;$("phraseCount").textContent=labels.length;$("train").disabled=usable.length<2||labels.length<2;$("samples").innerHTML="";if(!rows.length)$("samples").innerHTML='<div class="hint">学習データはまだありません。</div>';for(const s of rows){const el=document.createElement("div");el.className="sample";const span=document.createElement("span");span.textContent=s.label+" · "+s.duration.toFixed(1)+"s"+(Array.isArray(s.sequence)?"":" · 旧形式");const b=document.createElement("button");b.textContent="削除";b.onclick=async()=>{await deleteDB(s.id);await refresh()};el.append(span,b);$("samples").append(el)}}
 $("startMic").onclick=async()=>{try{await connectMic();$("startMic").disabled=true}catch(e){alert(e.message)}};
 $("record").onclick=async()=>{try{await beginRecording()}catch(e){alert(e.message)}};
 $("stopRecord").onclick=endRecording;
-$("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);await addToDB({label,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";model=null;$("modelState").textContent="未学習";$("recognize").disabled=true;await refresh();log("[DATA] Added labeled sample: "+label)}catch(e){alert(e.message)}};
+$("addSample").onclick=async()=>{try{const label=$("transcript").value.trim();if(!label)throw Error("正解テキストを入力してください。");if(!lastAudio)throw Error("先に録音してください。");const sequence=extractFeatureSequence(lastAudio,audioCtx.sampleRate);const tokens=tokenizeJapanese(label);if(!tokens.length)throw Error("テキストを文字トークンに変換できませんでした。");await addToDB({label,tokens,sequence,duration:lastAudio.length/audioCtx.sampleRate,featureVersion:2,tokenizerVersion:1,createdAt:Date.now()});$("addSample").disabled=true;$("transcript").value="";model=null;$("modelState").textContent="未学習";$("recognize").disabled=true;await refresh();log("[DATA] Added labeled sample: "+label)}catch(e){alert(e.message)}};
 $("train").onclick=async()=>{try{const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)),labels=[...new Set(rows.map(x=>x.label))];if(labels.length<2)throw Error("新方式の録音データで、異なるフレーズを2種類以上登録してください。");const xs=rows.map(r=>r.sequence),ys=rows.map(r=>labels.indexOf(r.label)),epochs=Math.max(10,Math.min(1000,Number($("epochs").value)||180));$("train").disabled=true;$("modelState").textContent="学習中";await new Promise(r=>setTimeout(r,30));const result=trainNet(xs,ys,labels,epochs);model={...result.m,labels,featureVersion:2};localStorage.setItem("nasr-model-v1",JSON.stringify(model));$("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;log("[TRAIN] "+epochs+" epochs completed. loss="+result.loss.toFixed(4));}catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardSequence(f,model).p,idx=p.indexOf(Math.max(...p));$("prediction").textContent=model.labels[idx];$("confidence").textContent="分類スコア："+(p[idx]*100).toFixed(1)+"%（登録フレーズ内での相対値）";log("[INFER] "+model.labels[idx]+" score="+p[idx].toFixed(3));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
