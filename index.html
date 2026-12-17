@@ -41,7 +41,17 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 1.2.0 · All processing runs locally in this browser.</div>
+<section class="panel" style="margin-top:16px">
+<h3>03 / 自動収集・話者別字幕</h3>
+<p class="sub">明示的に有効化した場合のみ、録音した音声をこのブラウザーのIndexedDBへ保存します。音声は外部送信されません。</p>
+<div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoCollect" type="checkbox" style="width:auto">録音音声の自動収集を有効化</label><span class="hint" id="autoState">停止中</span></div>
+<div class="toolbar"><label style="display:flex;align-items:center;gap:9px"><input id="autoPseudo" type="checkbox" style="width:auto">高信頼度の推定字幕を自己学習候補にする</label><span class="hint">推定字幕は誤りを含む可能性があります。</span></div>
+<div class="stats"><div class="stat"><b id="clipCount">0</b><span>自動収集クリップ</span></div><div class="stat"><b id="speakerCount">0</b><span>推定話者クラスタ</span></div><div class="stat"><b id="pseudoCount">0</b><span>疑似ラベル候補</span></div></div>
+<div class="result"><small>話者別字幕 / SPEAKER DIARIZATION</small><div id="speakerCaptions" class="samples"><div class="hint">自動収集を有効にして録音すると、話者クラスタごとに字幕候補を表示します。</div></div></div>
+<div class="toolbar"><button class="btn" id="deleteClips">自動収集データをすべて削除</button><span class="hint" id="diarizationNote">話者IDは声の特徴による暫定クラスタです。本人確認ではありません。</span></div>
+<div class="notice">現在の話者分別は録音クリップ単位の声特徴クラスタリングです。1つの録音内で話者が交代する場合の時間単位の分離は、次段階の音声区間検出・話者埋め込み学習で対応します。</div>
+</section>
+<div class="footer">NASR · Experimental build 1.3.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -49,7 +59,7 @@ const $=id=>document.getElementById(id);
 const DB_NAME="nasr-local-v1", STORE="samples";
 let db,stream,audioCtx,analyser,source,raf,recorder,chunks=[],lastAudio=null,recording=false,model=null;
 const log=(s)=>{$("log").textContent+="\n"+s;$("log").scrollTop=$("log").scrollHeight};
-function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open(DB_NAME,1);req.onupgradeneeded=()=>req.result.createObjectStore(STORE,{keyPath:"id",autoIncrement:true});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})}
+function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open(DB_NAME,2);req.onupgradeneeded=()=>{const d=req.result;if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:"id",autoIncrement:true});if(!d.objectStoreNames.contains("clips"))d.createObjectStore("clips",{keyPath:"id",autoIncrement:true});if(!d.objectStoreNames.contains("speakers"))d.createObjectStore("speakers",{keyPath:"id"});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})}
 function tx(mode){return db.transaction(STORE,mode).objectStore(STORE)}
 function allSamples(){return new Promise((resolve,reject)=>{const r=tx("readonly").getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function addToDB(item){return new Promise((resolve,reject)=>{const r=tx("readwrite").add(item);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
@@ -101,7 +111,7 @@ function refreshTokenizerPreview(rows){
 function draw(){if(!analyser)return;const c=$("wave"),ctx=c.getContext("2d"),w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio;const data=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(data);ctx.clearRect(0,0,w,h);ctx.strokeStyle="#55e6a5";ctx.lineWidth=2*devicePixelRatio;ctx.beginPath();for(let i=0;i<data.length;i++){const x=i/(data.length-1)*w,y=(data[i]/255)*h;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)}ctx.stroke();raf=requestAnimationFrame(draw)}
 async function connectMic(){if(!navigator.mediaDevices?.getUserMedia)throw Error("この環境ではマイクを利用できません。HTTPSまたはlocalhostで開いてください。");stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});audioCtx=new AudioContext();source=audioCtx.createMediaStreamSource(stream);analyser=audioCtx.createAnalyser();analyser.fftSize=2048;source.connect(analyser);$("micDot").classList.add("on");$("micStatus").textContent="マイク接続中";$("record").disabled=false;draw();log("[AUDIO] Microphone connected.");}
 function stopTracks(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;if(raf)cancelAnimationFrame(raf);$("micDot").classList.remove("on");$("micStatus").textContent="マイク未接続";$("record").disabled=true}
-async function beginRecording(){if(!stream)throw Error("先にマイクを接続してください。");chunks=[];recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});const buf=await blob.arrayBuffer();const decoded=await audioCtx.decodeAudioData(buf.slice(0));lastAudio=decoded.getChannelData(0).slice();$("recordInfo").textContent="録音時間："+decoded.duration.toFixed(2)+" 秒";$("addSample").disabled=false;$("recognize").disabled=!model;log("[AUDIO] Captured "+decoded.duration.toFixed(2)+"s audio.");};recorder.start();recording=true;$("record").disabled=true;$("stopRecord").disabled=false;$("recordInfo").textContent="録音中…";log("[AUDIO] Recording started.");}
+async function beginRecording(){if(!stream)throw Error("先にマイクを接続してください。");chunks=[];recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});const buf=await blob.arrayBuffer();const decoded=await audioCtx.decodeAudioData(buf.slice(0));lastAudio=decoded.getChannelData(0).slice();$("recordInfo").textContent="録音時間："+decoded.duration.toFixed(2)+" 秒";$("addSample").disabled=false;$("recognize").disabled=!model;log("[AUDIO] Captured "+decoded.duration.toFixed(2)+"s audio.");try{await collectClip(blob,decoded)}catch(autoError){log("[AUTO ERROR] "+autoError.message)}};recorder.start();recording=true;$("record").disabled=true;$("stopRecord").disabled=false;$("recordInfo").textContent="録音中…";log("[AUDIO] Recording started.");}
 function endRecording(){if(recorder&&recorder.state!=="inactive")recorder.stop();recording=false;$("record").disabled=false;$("stopRecord").disabled=true}
 function resample(x,from,to=16000){if(from===to)return x;const n=Math.floor(x.length*to/from),out=new Float32Array(n);for(let i=0;i<n;i++){const p=i*from/to,a=Math.floor(p),f=p-a;out[i]=(x[a]||0)*(1-f)+(x[a+1]||0)*f}return out}
 function fft(real,imag){
@@ -467,6 +477,86 @@ $("train").onclick=async()=>{try{
  }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,width=Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),lmWeight=Math.max(0,Math.min(2,Number($("lmWeight").value)||0)),text=ctcBeamSearchDecode(p,model.vocabulary,model.blankId,width,model.languageModel,lmWeight);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Prefix Beam Search · beam width "+width+" · 信頼度は未校正です。";log("[CTC BEAM] width="+width+" result="+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
-(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-bigru-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-bigru-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();await refreshAutoPanel();log("[DB] Local IndexedDB v2 ready (samples, clips, speakers).")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+
+/* NASR_AUTO_CAPTURE_V1 — opt-in local audio collection and speaker clustering */
+const CLIP_STORE="clips",SPEAKER_STORE="speakers";
+let autoCollectEnabled=localStorage.getItem("nasr-auto-collect")==="1";
+let autoPseudoEnabled=localStorage.getItem("nasr-auto-pseudo")==="1";
+function objectStore(name,mode){return db.transaction(name,mode).objectStore(name)}
+function storeAdd(name,item){return new Promise((resolve,reject)=>{const q=objectStore(name,"readwrite").add(item);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
+function storeAll(name){return new Promise((resolve,reject)=>{const q=objectStore(name,"readonly").getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
+function storeClear(name){return new Promise((resolve,reject)=>{const q=objectStore(name,"readwrite").clear();q.onsuccess=resolve;q.onerror=()=>reject(q.error)})}
+function voiceEmbedding(sequence){
+ const n=sequence.length;if(!n)return [];
+ const dims=20,mean=new Array(dims).fill(0),variance=new Array(dims).fill(0);
+ for(const frame of sequence)for(let j=0;j<dims;j++)mean[j]+=Number(frame[j]||0)/n;
+ for(const frame of sequence)for(let j=0;j<dims;j++)variance[j]+=(Number(frame[j]||0)-mean[j])**2/n;
+ const v=[...mean,...variance.map(Math.sqrt)];
+ const norm=Math.sqrt(v.reduce((a,x)=>a+x*x,0))||1;
+ return v.map(x=>x/norm);
+}
+function cosineSimilarity(a,b){if(!a?.length||a.length!==b?.length)return -1;let dot=0;for(let i=0;i<a.length;i++)dot+=a[i]*b[i];return dot}
+async function assignSpeaker(sequence){
+ const embedding=voiceEmbedding(sequence),profiles=await storeAll(SPEAKER_STORE);
+ let best=null,bestScore=-1;
+ for(const p of profiles){const score=cosineSimilarity(embedding,p.embedding);if(score>bestScore){bestScore=score;best=p}}
+ const threshold=.91;
+ if(best&&bestScore>=threshold){
+  const count=best.count||1,merged=best.embedding.map((x,i)=>(x*count+embedding[i])/(count+1));
+  const norm=Math.sqrt(merged.reduce((a,x)=>a+x*x,0))||1;
+  best.embedding=merged.map(x=>x/norm);best.count=count+1;best.updatedAt=Date.now();
+  await new Promise((resolve,reject)=>{const q=objectStore(SPEAKER_STORE,"readwrite").put(best);q.onsuccess=resolve;q.onerror=()=>reject(q.error)});
+  return {id:best.id,score:bestScore,isNew:false};
+ }
+ const id="speaker-"+(profiles.length+1);
+ await storeAdd(SPEAKER_STORE,{id,embedding,count:1,createdAt:Date.now(),updatedAt:Date.now()});
+ return {id,score:bestScore,isNew:true};
+}
+function meanFrameConfidence(probabilities){
+ if(!probabilities?.length)return 0;
+ let sum=0;
+ for(const row of probabilities){let max=0;for(const p of row)if(p>max)max=p;sum+=max}
+ return sum/probabilities.length;
+}
+async function collectClip(blob,decoded){
+ if(!autoCollectEnabled)return;
+ const audio=decoded.getChannelData(0).slice(),sequence=extractFeatureSequence(audio,audioCtx.sampleRate);
+ if(decoded.duration<0.7||decoded.duration>30){log("[AUTO] Clip ignored: duration outside 0.7–30 seconds.");return}
+ const energy=sequence.reduce((sum,row)=>sum+row.slice(0,20).reduce((a,x)=>a+x,0)/20,0)/sequence.length;
+ if(!Number.isFinite(energy)){log("[AUTO] Clip ignored: invalid features.");return}
+ const speaker=await assignSpeaker(sequence);
+ let pseudoText="",confidence=0;
+ if(autoPseudoEnabled&&model&&model.kind==="nasr-ctc-bigru-v1"){
+  const probs=forwardFrameSequence(sequence,model).probabilities;
+  confidence=meanFrameConfidence(probs);
+  if(confidence>=.985){
+   pseudoText=ctcBeamSearchDecode(probs,model.vocabulary,model.blankId,Math.max(1,Math.min(8,Number($("beamWidth").value)||8)),model.languageModel,Math.max(0,Math.min(2,Number($("lmWeight").value)||0)));
+   if(tokenizeJapanese(pseudoText).length<2)pseudoText="";
+  }
+ }
+ await storeAdd(CLIP_STORE,{blob,sequence,duration:decoded.duration,embedding:voiceEmbedding(sequence),speakerId:speaker.id,pseudoText,confidence,createdAt:Date.now(),source:"microphone"});
+ log("[AUTO] Saved local clip; "+speaker.id+(pseudoText?" · pseudo-label candidate":" · no pseudo-label"));
+ await refreshAutoPanel();
+}
+async function refreshAutoPanel(){
+ if(!db)return;
+ const clips=await storeAll(CLIP_STORE),speakers=await storeAll(SPEAKER_STORE);
+ $("clipCount").textContent=clips.length;$("speakerCount").textContent=speakers.length;
+ $("pseudoCount").textContent=clips.filter(x=>x.pseudoText).length;
+ $("autoState").textContent=autoCollectEnabled?"自動収集中（録音時のみ）":"停止中";
+ $("speakerCaptions").innerHTML="";
+ const labeled=clips.filter(x=>x.pseudoText).slice(-30).reverse();
+ if(!labeled.length){$("speakerCaptions").innerHTML='<div class="hint">字幕候補はまだありません。推定字幕には高い未校正信頼度しきい値を適用します。</div>';return}
+ for(const clip of labeled){
+  const el=document.createElement("div");el.className="sample";
+  const span=document.createElement("span");span.textContent=(clip.speakerId||"話者不明")+"： "+clip.pseudoText+" · "+Math.round((clip.confidence||0)*100)+"%（未校正）";
+  el.append(span);$("speakerCaptions").append(el);
+ }
+}
+$("autoCollect").checked=autoCollectEnabled;$("autoPseudo").checked=autoPseudoEnabled;
+$("autoCollect").addEventListener("change",e=>{autoCollectEnabled=e.target.checked;localStorage.setItem("nasr-auto-collect",autoCollectEnabled?"1":"0");refreshAutoPanel();log("[AUTO] Local audio collection "+(autoCollectEnabled?"enabled":"disabled")+".")});
+$("autoPseudo").addEventListener("change",e=>{autoPseudoEnabled=e.target.checked;localStorage.setItem("nasr-auto-pseudo",autoPseudoEnabled?"1":"0");log("[AUTO] Pseudo-label candidate generation "+(autoPseudoEnabled?"enabled":"disabled")+".")});
+$("deleteClips").onclick=async()=>{if(!confirm("自動収集した音声・疑似ラベル・話者クラスタをすべて削除しますか？"))return;await storeClear(CLIP_STORE);await storeClear(SPEAKER_STORE);await refreshAutoPanel();log("[AUTO] All collected clips and speaker clusters deleted.")};
 </script>
 </body></html>
