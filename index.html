@@ -29,7 +29,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 <div class="notice">録音と正解テキストを対応付けて登録します。文字と音声の位置合わせは不要です。多様な話者・発話でデータを増やしてください。</div>
 <div class="dataset"><h3>学習データ</h3><p class="sub">このブラウザ内に保存されます。旧形式のサンプルは「旧形式」と表示され、新モデルの学習対象外です。</p><div class="samples" id="samples"><div class="hint">学習データはまだありません。</div></div></div>
 </section>
-<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。前方向・後方向の2つのRNNが音声フレーム列を処理し、結合した特徴から文字トークン確率を出力します。CTC損失で時系列学習します。</p>
+<section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。前方向・後方向の2つのGRUが音声フレーム列を処理し、リセット・更新ゲートを持つ状態を結合して文字トークン確率を出力します。CTC損失で時系列学習します。</p>
 <div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div><div class="stat"><b id="tokenCount">0</b><span>文字トークン</span></div></div>
 <div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="300" step="10" value="60"></div><div class="field"><label>Early Stopping の patience</label><input id="earlyPatience" type="number" min="2" max="30" step="1" value="8"><span class="hint">検証損失が改善しないエポック数。検証データがない場合は訓練損失を基準にします。</span></div><div class="field"><label>学習率スケジューラーの patience</label><input id="lrPatience" type="number" min="1" max="15" step="1" value="3"><span class="hint">改善が止まると学習率を半分にします（下限 0.00001）。</span></div><div class="field"><label>Beam Search 幅</label><input id="beamWidth" type="number" min="1" max="32" step="1" value="8"><span class="hint">大きいほど候補を多く探索します。処理時間も増加します。</span></div><div class="field"><label>日本語文字言語モデルの補正強度</label><input id="lmWeight" type="number" min="0" max="2" step="0.05" value="0.25"><span class="hint">0で無効。学習テキストの文字2-gram頻度を使います。値を上げすぎると学習文への偏りが強くなります。</span></div>
 <div class="field"><label>データ拡張強度</label><input id="augmentation" type="number" min="0" max="1" step="0.05" value="0.25"><span class="hint">0で無効。0.1〜0.4程度から試してください。ノイズ・時間マスク・周波数マスクを学習時のみ適用します。</span></div>
@@ -41,7 +41,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 1.1.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 1.2.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -213,33 +213,52 @@ function augmentFeatureSequence(sequence,strength=0.25){
 function softmax(a){const m=Math.max(...a),e=a.map(v=>Math.exp(v-m)),sum=e.reduce((p,v)=>p+v,0);return e.map(v=>v/sum)}
 function logAdd(a,b){if(a===-Infinity)return b;if(b===-Infinity)return a;const m=Math.max(a,b);return m+Math.log(Math.exp(a-m)+Math.exp(b-m))}
 function randMatrix(rows,cols,scale){return Array.from({length:rows},()=>Array.from({length:cols},()=>(Math.random()*2-1)*scale))}
+function initGruDirection(input,hidden){
+ const scaleX=Math.sqrt(1/input),scaleH=Math.sqrt(1/hidden);
+ return {
+  wxr:randMatrix(hidden,input,scaleX),whr:randMatrix(hidden,hidden,scaleH),br:Array(hidden).fill(0),
+  wxz:randMatrix(hidden,input,scaleX),whz:randMatrix(hidden,hidden,scaleH),bz:Array(hidden).fill(0),
+  wxn:randMatrix(hidden,input,scaleX),whn:randMatrix(hidden,hidden,scaleH),bn:Array(hidden).fill(0)
+ };
+}
 function initRecurrent(input,hidden,output,vocabulary){
- return {kind:"nasr-ctc-birnn-v1",inputSize:input,hiddenSize:hidden,outputSize:output,vocabulary,
-  blankId:1,
-  fwWxh:randMatrix(hidden,input,Math.sqrt(1/input)),fwWhh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),fwBh:Array(hidden).fill(0),
-  bwWxh:randMatrix(hidden,input,Math.sqrt(1/input)),bwWhh:randMatrix(hidden,hidden,Math.sqrt(1/hidden)),bwBh:Array(hidden).fill(0),
+ return {kind:"nasr-ctc-bigru-v1",inputSize:input,hiddenSize:hidden,outputSize:output,vocabulary,blankId:1,
+  fw:initGruDirection(input,hidden),bw:initGruDirection(input,hidden),
   why:randMatrix(output,hidden*2,Math.sqrt(1/(hidden*2))),by:Array(output).fill(0)};
 }
+function gruForward(sequence,p,reverse=false){
+ const T=sequence.length,H=p.br.length,states=Array.from({length:T+1},()=>Array(H).fill(0)),cache=Array(T);
+ for(let step=0;step<T;step++){
+  const t=reverse?T-1-step:step,x=sequence[t],prev=reverse?states[t+1]:states[t];
+  const r=Array(H),z=Array(H),n=Array(H),h=Array(H);
+  for(let j=0;j<H;j++){
+   let ar=p.br[j],az=p.bz[j];
+   for(let k=0;k<x.length;k++){ar+=p.wxr[j][k]*x[k];az+=p.wxz[j][k]*x[k]}
+   for(let k=0;k<H;k++){ar+=p.whr[j][k]*prev[k];az+=p.whz[j][k]*prev[k]}
+   r[j]=1/(1+Math.exp(-Math.max(-30,Math.min(30,ar))));
+   z[j]=1/(1+Math.exp(-Math.max(-30,Math.min(30,az))));
+  }
+  for(let j=0;j<H;j++){
+   let an=p.bn[j];
+   for(let k=0;k<x.length;k++)an+=p.wxn[j][k]*x[k];
+   for(let k=0;k<H;k++)an+=p.whn[j][k]*(r[k]*prev[k]);
+   n[j]=Math.tanh(an);h[j]=(1-z[j])*n[j]+z[j]*prev[j];
+  }
+  states[t+1]=h;
+  cache[t]={prev:prev.slice(),r,z,n,h};
+  if(reverse)states[t]=h;
+ }
+ return {states,cache};
+}
 function forwardFrameSequence(sequence,m,keepStates=false){
- const T=sequence.length,H=m.hiddenSize;
- const forward=Array.from({length:T+1},()=>Array(H).fill(0));
- const backward=Array.from({length:T+1},()=>Array(H).fill(0));
+ const f=gruForward(sequence,m.fw,false),b=gruForward(sequence,m.bw,true),T=sequence.length,H=m.hiddenSize,probabilities=[];
  for(let t=0;t<T;t++){
-  const x=sequence[t],prev=forward[t],next=forward[t+1];
-  for(let j=0;j<H;j++){let z=m.fwBh[j];for(let k=0;k<m.inputSize;k++)z+=m.fwWxh[j][k]*x[k];for(let k=0;k<H;k++)z+=m.fwWhh[j][k]*prev[k];next[j]=Math.tanh(z)}
- }
- for(let t=T-1;t>=0;t--){
-  const x=sequence[t],next=backward[t+1],state=backward[t];
-  for(let j=0;j<H;j++){let z=m.bwBh[j];for(let k=0;k<m.inputSize;k++)z+=m.bwWxh[j][k]*x[k];for(let k=0;k<H;k++)z+=m.bwWhh[j][k]*next[k];state[j]=Math.tanh(z)}
- }
- const probabilities=[];
- for(let t=0;t<T;t++){
-  const joined=forward[t+1].concat(backward[t]);
+  const joined=f.states[t+1].concat(b.states[t+1]);
   const logits=m.why.map((row,i)=>row.reduce((sum,v,j)=>sum+v*joined[j],m.by[i]));
   if(logits.length>2){logits[0]=-1e9;logits[2]=-1e9}
   probabilities.push(softmax(logits));
  }
- return keepStates?{forward,backward,probabilities}:{probabilities};
+ return keepStates?{forward:f.states,backward:b.states,forwardCache:f.cache,backwardCache:b.cache,probabilities}:{probabilities};
 }
 function ctcForwardBackward(probabilities,target,blankId){
  const T=probabilities.length,ext=[blankId];
@@ -320,9 +339,36 @@ function meanCtcLoss(sequences,targets,m){
  }
  return count?total/count:null;
 }
+function gruBackward(sequence,p,cache,dh,reverse=false){
+ const H=p.br.length,inputSize=p.wxr[0].length;
+ const g={wxr:Array.from({length:H},()=>Array(inputSize).fill(0)),whr:Array.from({length:H},()=>Array(H).fill(0)),br:Array(H).fill(0),
+  wxz:Array.from({length:H},()=>Array(inputSize).fill(0)),whz:Array.from({length:H},()=>Array(H).fill(0)),bz:Array(H).fill(0),
+  wxn:Array.from({length:H},()=>Array(inputSize).fill(0)),whn:Array.from({length:H},()=>Array(H).fill(0)),bn:Array(H).fill(0)};
+ let carry=Array(H).fill(0);
+ for(let step=0;step<sequence.length;step++){
+  const t=reverse?step:sequence.length-1-step,c=cache[t],x=sequence[t],dprev=Array(H);
+  const daR=Array(H),daZ=Array(H),daN=Array(H),dRh=Array(H).fill(0);
+  for(let j=0;j<H;j++){
+   const total=dh[t][j]+carry[j],dn=total*(1-c.z[j]),dz=total*(c.prev[j]-c.n[j]);
+   dprev[j]=total*c.z[j];daN[j]=dn*(1-c.n[j]*c.n[j]);daZ[j]=dz*c.z[j]*(1-c.z[j]);
+  }
+  for(let j=0;j<H;j++)for(let k=0;k<H;k++)dRh[k]+=p.whn[j][k]*daN[j];
+  for(let k=0;k<H;k++){const dr=dRh[k]*c.prev[k];dprev[k]+=dRh[k]*c.r[k];daR[k]=dr*c.r[k]*(1-c.r[k])}
+  for(let j=0;j<H;j++){
+   g.bn[j]+=daN[j];g.br[j]+=daR[j];g.bz[j]+=daZ[j];
+   for(let k=0;k<inputSize;k++){g.wxn[j][k]+=daN[j]*x[k];g.wxr[j][k]+=daR[j]*x[k];g.wxz[j][k]+=daZ[j]*x[k]}
+   for(let k=0;k<H;k++){
+    g.whn[j][k]+=daN[j]*(c.r[k]*c.prev[k]);g.whr[j][k]+=daR[j]*c.prev[k];g.whz[j][k]+=daZ[j]*c.prev[k];
+    dprev[k]+=p.whr[j][k]*daR[j]+p.whz[j][k]*daZ[j];
+   }
+  }
+  carry=dprev;
+ }
+ return g;
+}
 function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,validationSequences=[],validationTargets=[],earlyPatience=8,lrPatience=3){
- const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary);
- let lr=.0008,bestMetric=Infinity,bestModel=cloneModelWeights(m),bestEpoch=0,stale=0,lrStale=0;
+ const m=initRecurrent(sequences[0][0].length,24,vocabulary.length,vocabulary);
+ let lr=.0005,bestMetric=Infinity,bestModel=cloneModelWeights(m),bestEpoch=0,stale=0,lrStale=0;
  const history=[],hasValidation=validationSequences.length>0,H=m.hiddenSize;
  for(let ep=0;ep<epochs;ep++){
   let total=0,used=0;
@@ -334,33 +380,26 @@ function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,
    const dhF=Array.from({length:seq.length},()=>Array(H).fill(0)),dhB=Array.from({length:seq.length},()=>Array(H).fill(0));
    for(let t=0;t<seq.length;t++)for(let o=0;o<m.outputSize;o++){
     const dz=ctc.gradients[t][o];gBy[o]+=dz;
-    for(let j=0;j<H*2;j++){gWhy[o][j]+=dz*(j<H?pass.forward[t+1][j]:pass.backward[t][j]);if(j<H)dhF[t][j]+=dz*m.why[o][j];else dhB[t][j-H]+=dz*m.why[o][j]}
+    for(let j=0;j<H*2;j++){
+     const value=j<H?pass.forward[t+1][j]:pass.backward[t+1][j-H];
+     gWhy[o][j]+=dz*value;
+     if(j<H)dhF[t][j]+=dz*m.why[o][j];else dhB[t][j-H]+=dz*m.why[o][j];
+    }
    }
-   const gFwX=Array.from({length:H},()=>Array(m.inputSize).fill(0)),gFwH=Array.from({length:H},()=>Array(H).fill(0)),gFwB=Array(H).fill(0);
-   let carryF=Array(H).fill(0);
-   for(let t=seq.length-1;t>=0;t--){
-    const state=pass.forward[t+1],prev=pass.forward[t],da=Array(H),next=Array(H).fill(0);
-    for(let j=0;j<H;j++)da[j]=(carryF[j]+dhF[t][j])*(1-state[j]*state[j]);
-    for(let j=0;j<H;j++){gFwB[j]+=da[j];for(let k=0;k<m.inputSize;k++)gFwX[j][k]+=da[j]*seq[t][k];for(let k=0;k<H;k++){gFwH[j][k]+=da[j]*prev[k];next[k]+=m.fwWhh[j][k]*da[j]}}
-    carryF=next;
-   }
-   const gBwX=Array.from({length:H},()=>Array(m.inputSize).fill(0)),gBwH=Array.from({length:H},()=>Array(H).fill(0)),gBwB=Array(H).fill(0);
-   let carryB=Array(H).fill(0);
-   for(let t=0;t<seq.length;t++){
-    const state=pass.backward[t],nextState=pass.backward[t+1],da=Array(H),next=Array(H).fill(0);
-    for(let j=0;j<H;j++)da[j]=(carryB[j]+dhB[t][j])*(1-state[j]*state[j]);
-    for(let j=0;j<H;j++){gBwB[j]+=da[j];for(let k=0;k<m.inputSize;k++)gBwX[j][k]+=da[j]*seq[t][k];for(let k=0;k<H;k++){gBwH[j][k]+=da[j]*nextState[k];next[k]+=m.bwWhh[j][k]*da[j]}}
-    carryB=next;
-   }
-   const groups=[gWhy,gFwX,gFwH,gBwX,gBwH];let norm=0;
-   for(const group of groups)for(const row of group)for(const v of row)norm+=v*v;
-   for(const group of [gBy,gFwB,gBwB])for(const v of group)norm+=v*v;
+   const gFw=gruBackward(seq,m.fw,pass.forwardCache,dhF,false),gBw=gruBackward(seq,m.bw,pass.backwardCache,dhB,true);
+   let norm=0;
+   for(const group of [gWhy,gFw.wxr,gFw.whr,gFw.wxz,gFw.whz,gFw.wxn,gFw.whn,gBw.wxr,gBw.whr,gBw.wxz,gBw.whz,gBw.wxn,gBw.whn])
+    for(const row of group)for(const v of row)norm+=v*v;
+   for(const group of [gBy,gFw.br,gFw.bz,gFw.bn,gBw.br,gBw.bz,gBw.bn])for(const v of group)norm+=v*v;
    const scale=Math.min(1,5/(Math.sqrt(norm)+1e-8));
    for(let o=0;o<m.outputSize;o++){for(let j=0;j<H*2;j++)m.why[o][j]-=lr*gWhy[o][j]*scale;m.by[o]-=lr*gBy[o]*scale}
-   for(let j=0;j<H;j++){
-    m.fwBh[j]-=lr*gFwB[j]*scale;m.bwBh[j]-=lr*gBwB[j]*scale;
-    for(let k=0;k<m.inputSize;k++){m.fwWxh[j][k]-=lr*gFwX[j][k]*scale;m.bwWxh[j][k]-=lr*gBwX[j][k]*scale}
-    for(let k=0;k<H;k++){m.fwWhh[j][k]-=lr*gFwH[j][k]*scale;m.bwWhh[j][k]-=lr*gBwH[j][k]*scale}
+   for(const [p,g] of [[m.fw,gFw],[m.bw,gBw]])for(const gate of ["r","z","n"]){
+    const wx="wx"+gate,wh="wh"+gate,b=gate==="r"?"br":gate==="z"?"bz":"bn";
+    for(let j=0;j<H;j++){
+     p[b][j]-=lr*g[b][j]*scale;
+     for(let k=0;k<m.inputSize;k++)p[wx][j][k]-=lr*g[wx][j][k]*scale;
+     for(let k=0;k<H;k++)p[wh][j][k]-=lr*g[wh][j][k]*scale;
+    }
    }
   }
   const trainLoss=total/Math.max(1,used),validationLoss=hasValidation?meanCtcLoss(validationSequences,validationTargets,m):null;
@@ -428,6 +467,6 @@ $("train").onclick=async()=>{try{
  }catch(e){$("train").disabled=false;$("modelState").textContent="未学習";alert(e.message)}};
 $("recognize").onclick=()=>{try{if(!lastAudio||!model)throw Error("録音と学習済みモデルが必要です。");const f=extractFeatureSequence(lastAudio,audioCtx.sampleRate),p=forwardFrameSequence(f,model).probabilities,width=Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),lmWeight=Math.max(0,Math.min(2,Number($("lmWeight").value)||0)),text=ctcBeamSearchDecode(p,model.vocabulary,model.blankId,width,model.languageModel,lmWeight);$("prediction").textContent=text||"（文字を検出できませんでした）";$("confidence").textContent="CTC Prefix Beam Search · beam width "+width+" · 信頼度は未校正です。";log("[CTC BEAM] width="+width+" result="+(text||"<empty>"));}catch(e){alert(e.message)}};
 $("resetModel").onclick=()=>{if(!confirm("学習済みモデルを削除しますか？録音データは残ります。"))return;model=null;localStorage.removeItem("nasr-model-v1");$("modelState").textContent="未学習";$("prediction").textContent="待機中";$("confidence").textContent="モデルを再学習してください。";$("recognize").disabled=true;log("[MODEL] Weights cleared.")};
-(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-birnn-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
+(async()=>{try{db=await openDB();const saved=localStorage.getItem("nasr-model-v1");if(saved){const parsed=JSON.parse(saved);if(parsed.kind==="nasr-ctc-bigru-v1"&&Array.isArray(parsed.vocabulary)){model=parsed;$("modelState").textContent="学習済";}else{localStorage.removeItem("nasr-model-v1");log("[MODEL] Old model format cleared; please retrain.");}}await refresh();log("[DB] Local IndexedDB ready.")}catch(e){log("[ERROR] Storage initialization failed: "+e.message)}})();
 </script>
 </body></html>
