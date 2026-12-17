@@ -2,7 +2,7 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (0.9.0)
+## Current prototype (1.0.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
@@ -11,6 +11,8 @@
 - Implements CTC forward-backward loss in log space, posterior-derived gradients, recurrent backpropagation through time, gradient clipping, CTC prefix beam search, and Japanese character 2-gram language-model score fusion.
 - Applies optional feature-domain SpecAugment during training: Gaussian feature noise, time masking, and feature-band masking. Augmentation is generated on the fly and never overwrites the original samples.
 - Reports per-epoch training CTC loss and evaluates character error rate (CER) on a held-out subset when at least five compatible recordings are available.
+- Uses validation CTC loss for best-checkpoint selection and early stopping when a held-out split is available; otherwise it falls back to training loss and reports that limitation in the UI.
+- Reduces the learning rate by half on a plateau (floor: 0.00001), and restores the best recorded model weights instead of automatically keeping the final epoch.
 - Stores audio features and labels in IndexedDB and model weights plus vocabulary in localStorage.
 - Performs feature extraction, training, and inference locally in the browser.
 
@@ -63,3 +65,12 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - Shows first-to-final epoch mean training CTC loss and held-out CER, edit count, reference character count, sample count, and validation CTC loss when the target is representable.
 - With fewer than five recordings, all compatible samples are used for training and the UI explicitly reports that held-out evaluation is unavailable.
 - The split is randomized per run and is not stratified by speaker or phrase. For reliable comparisons, record a larger, varied dataset and maintain a fixed external test set.
+
+
+## Training controls (1.0.0)
+
+- **Early Stopping patience** controls how many consecutive epochs without a meaningful loss improvement are allowed before training stops. The improvement threshold is 0.001.
+- **Learning-rate scheduler patience** controls how many non-improving epochs trigger a learning-rate reduction. The learning rate is halved, down to a floor of 0.00001.
+- With a held-out validation subset, both best-checkpoint selection and early stopping use mean validation CTC loss. If no validation subset exists (fewer than five recordings), training loss is used instead; this can overfit and should not be interpreted as a generalization measure.
+- The model restored and saved after training is the best checkpoint observed during the run, not necessarily the final epoch.
+- Validation targets that cannot form a valid CTC alignment are skipped in the validation-loss average; CER evaluation remains a separate decoding-based measure.
