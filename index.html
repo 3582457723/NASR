@@ -31,7 +31,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 </section>
 <section class="panel"><h3>02 / NASR ニューラルエンジン</h3><p class="sub">日本語テキストを文字トークンへ分割し、音声フレーム列と対応付けて保存します。RNNの各フレームから文字トークン確率を出力し、CTC損失で時系列学習します。</p>
 <div class="stats"><div class="stat"><b id="sampleCount">0</b><span>録音サンプル</span></div><div class="stat"><b id="phraseCount">0</b><span>フレーズ数</span></div><div class="stat"><b id="modelState">未学習</b><span>モデル状態</span></div><div class="stat"><b id="tokenCount">0</b><span>文字トークン</span></div></div>
-<div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="300" step="10" value="60"></div><div class="field"><label>Beam Search 幅</label><input id="beamWidth" type="number" min="1" max="32" step="1" value="8"><span class="hint">大きいほど候補を多く探索します。処理時間も増加します。</span></div><div class="field"><label>日本語文字言語モデルの補正強度</label><input id="lmWeight" type="number" min="0" max="2" step="0.05" value="0.25"><span class="hint">0で無効。学習テキストの文字2-gram頻度を使います。値を上げすぎると学習文への偏りが強くなります。</span></div>
+<div class="field"><label>学習エポック数</label><input id="epochs" type="number" min="10" max="300" step="10" value="60"></div><div class="field"><label>Early Stopping の patience</label><input id="earlyPatience" type="number" min="2" max="30" step="1" value="8"><span class="hint">検証損失が改善しないエポック数。検証データがない場合は訓練損失を基準にします。</span></div><div class="field"><label>学習率スケジューラーの patience</label><input id="lrPatience" type="number" min="1" max="15" step="1" value="3"><span class="hint">改善が止まると学習率を半分にします（下限 0.00001）。</span></div><div class="field"><label>Beam Search 幅</label><input id="beamWidth" type="number" min="1" max="32" step="1" value="8"><span class="hint">大きいほど候補を多く探索します。処理時間も増加します。</span></div><div class="field"><label>日本語文字言語モデルの補正強度</label><input id="lmWeight" type="number" min="0" max="2" step="0.05" value="0.25"><span class="hint">0で無効。学習テキストの文字2-gram頻度を使います。値を上げすぎると学習文への偏りが強くなります。</span></div>
 <div class="field"><label>データ拡張強度</label><input id="augmentation" type="number" min="0" max="1" step="0.05" value="0.25"><span class="hint">0で無効。0.1〜0.4程度から試してください。ノイズ・時間マスク・周波数マスクを学習時のみ適用します。</span></div>
 <div class="toolbar"><button class="btn primary" id="train" disabled>モデルを学習</button><button class="btn" id="recognize" disabled>直近の録音を推論</button><button class="btn" id="resetModel">モデル初期化</button></div>
 <div class="result"><small>推論結果 / RECOGNITION</small><div class="big" id="prediction">待機中</div><small id="confidence">CTCモデルを学習してください。</small></div>
@@ -41,7 +41,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 [MODEL] No pretrained weights loaded.</div>
 </section>
 </div>
-<div class="footer">NASR · Experimental build 0.9.0 · All processing runs locally in this browser.</div>
+<div class="footer">NASR · Experimental build 1.0.0 · All processing runs locally in this browser.</div>
 </main>
 <script>
 "use strict";
@@ -306,8 +306,18 @@ function ctcBeamSearchDecode(probabilities,vocabulary,blankId=1,beamWidth=8,lang
  const best=Array.from(beams.values()).sort((a,b)=>logAdd(b.blank,b.nonblank)-logAdd(a.blank,a.nonblank))[0];
  return best?decodeTokens(best.prefix,vocabulary):"";
 }
-function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25){
- const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary),lr=.0008,history=[];
+function cloneModelWeights(m){return JSON.parse(JSON.stringify(m))}
+function meanCtcLoss(sequences,targets,m){
+ let total=0,count=0;
+ for(let i=0;i<sequences.length;i++){
+  try{const pass=forwardFrameSequence(sequences[i],m);const result=ctcForwardBackward(pass.probabilities,targets[i],m.blankId);if(Number.isFinite(result.loss)){total+=result.loss;count++}}catch(_){}
+ }
+ return count?total/count:null;
+}
+function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,validationSequences=[],validationTargets=[],earlyPatience=8,lrPatience=3){
+ const m=initRecurrent(sequences[0][0].length,32,vocabulary.length,vocabulary);
+ let lr=.0008,bestMetric=Infinity,bestModel=cloneModelWeights(m),bestEpoch=0,stale=0,lrStale=0;
+ const history=[],hasValidation=validationSequences.length>0;
  for(let ep=0;ep<epochs;ep++){
   let total=0,used=0;
   const order=sequences.map((_,i)=>i).sort(()=>Math.random()-.5);
@@ -343,9 +353,19 @@ function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25)
     for(let k=0;k<m.hiddenSize;k++)m.whh[j][k]-=lr*gWhh[j][k]*scale;
    }
   }
-  history.push(total/Math.max(1,used));
+  const trainLoss=total/Math.max(1,used);
+  const validationLoss=hasValidation?meanCtcLoss(validationSequences,validationTargets,m):null;
+  const metric=validationLoss===null?trainLoss:validationLoss;
+  const improved=Number.isFinite(metric)&&metric<bestMetric-0.001;
+  if(improved){bestMetric=metric;bestModel=cloneModelWeights(m);bestEpoch=ep+1;stale=0;lrStale=0}
+  else{
+   stale++;lrStale++;
+   if(lrStale>=lrPatience&&lr>0.00001){lr=Math.max(0.00001,lr*.5);lrStale=0}
+  }
+  history.push({trainLoss,validationLoss,learningRate:lr,bestMetric});
+  if(stale>=earlyPatience)break;
  }
- return {m,history,loss:history[history.length-1]||0};
+ return {m:bestModel,history,loss:history[history.length-1]?.trainLoss||0,bestMetric,bestEpoch,epochsRun:history.length,stoppedEarly:history.length<epochs,usedValidation:hasValidation};
 }
 function levenshteinDistance(a,b){
  const x=tokenizeJapanese(a),y=tokenizeJapanese(b);
@@ -387,13 +407,15 @@ $("train").onclick=async()=>{try{
  $("train").disabled=true;$("modelState").textContent="学習中";$("evalCer").textContent="評価中";$("evalDetail").textContent=hasValidation?"学習 "+trainingRows.length+"件 / 検証 "+validationRows.length+"件":"サンプル5件未満のため検証分割なし。訓練データのみで学習します。";
  await new Promise(r=>setTimeout(r,30));
  const augmentation=Math.max(0,Math.min(1,Number($("augmentation").value)||0));
- const result=trainCTC(xs,ys,vocabulary,epochs,augmentation);
+ const validationXs=validationRows.map(r=>r.sequence),validationYs=validationRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
+ const earlyPatience=Math.max(2,Math.min(30,Number($("earlyPatience").value)||8)),lrPatience=Math.max(1,Math.min(15,Number($("lrPatience").value)||3));
+ const result=trainCTC(xs,ys,vocabulary,epochs,augmentation,validationXs,validationYs,earlyPatience,lrPatience);
  result.m.languageModel=buildCharacterLanguageModel(trainingRows.map(r=>r.label),vocabulary);
  model={...result.m,featureVersion:2,tokenizerVersion:1};
  const evaluation=hasValidation?evaluateModel(model,validationRows,Math.max(1,Math.min(32,Number($("beamWidth").value)||8)),Math.max(0,Math.min(2,Number($("lmWeight").value)||0))):null;
  localStorage.setItem("nasr-model-v1",JSON.stringify(model));
  $("modelState").textContent="学習済";$("recognize").disabled=!lastAudio;$("train").disabled=false;
- $("lossHistory").textContent="損失: "+result.history[0].toFixed(3)+" → "+result.loss.toFixed(3)+"（"+epochs+" epoch）";
+ $("lossHistory").textContent="最終訓練損失: "+result.history[result.history.length-1].trainLoss.toFixed(3)+" · 最良"+(result.usedValidation?"検証":"訓練")+"損失: "+result.bestMetric.toFixed(3)+"（"+result.bestEpoch+" / "+result.epochsRun+" epoch） · 最良モデルを保存"+(result.stoppedEarly?" · Early Stopping 発動":"");
  if(evaluation&&evaluation.cer!==null){$("evalCer").textContent="CER "+(evaluation.cer*100).toFixed(1)+"%";$("evalDetail").textContent="検証 "+evaluation.count+"件 · 編集距離 "+evaluation.errors+" / 文字数 "+evaluation.characters+" · 検証損失 "+(evaluation.meanLoss??0).toFixed(3);}
  else{$("evalCer").textContent="検証データ不足";$("evalDetail").textContent="最低5件の録音データを登録すると、学習データと検証データを分離してCERを計測します。";}
  log("[CTC TRAIN] "+epochs+" epochs; train loss="+result.loss.toFixed(4)+"; SpecAugment="+augmentation.toFixed(2));
