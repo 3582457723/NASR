@@ -63,7 +63,7 @@ function tokenizeJapanese(text){
   const segmenter=new Intl.Segmenter("ja",{granularity:"grapheme"});
   return Array.from(segmenter.segment(normalized),part=>part.segment);
  }
- return Array.from(normalized.matchAll(/\\P{M}\\p{M}*|\\p{M}+/gu),m=>m[0]);
+ return Array.from(normalized.matchAll(/\P{M}\p{M}*|\p{M}+/gu),m=>m[0]);
 }
 function buildVocabulary(texts){
  const symbols=new Set();
