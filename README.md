@@ -2,7 +2,7 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (1.2.0)
+## Current prototype (1.3.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
