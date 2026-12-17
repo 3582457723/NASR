@@ -2,19 +2,20 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (0.6.0)
+## Current prototype (0.8.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
 - Tokenizes Japanese transcripts into Unicode grapheme clusters and builds a vocabulary from locally stored transcripts.
 - Trains a small unidirectional vanilla RNN to emit a token distribution at every acoustic frame.
-- Implements CTC forward-backward loss in log space, posterior-derived gradients, recurrent backpropagation through time, gradient clipping, and greedy CTC decoding.
+- Implements CTC forward-backward loss in log space, posterior-derived gradients, recurrent backpropagation through time, gradient clipping, CTC prefix beam search, and Japanese character 2-gram language-model score fusion.
+- Applies optional feature-domain SpecAugment during training: Gaussian feature noise, time masking, and feature-band masking. Augmentation is generated on the fly and never overwrites the original samples.
 - Stores audio features and labels in IndexedDB and model weights plus vocabulary in localStorage.
 - Performs feature extraction, training, and inference locally in the browser.
 
 ## CTC sequence learning
 
-Each training item consists of an acoustic feature sequence and a grapheme-token transcript. CTC learns the alignment internally; users do not need to mark character timestamps. The decoder collapses repeated adjacent token predictions and removes the blank token. The vocabulary reserves PAD, BLANK, and UNK IDs. The UI uses CTC prefix beam search with a configurable beam width (1–32). Greedy decoding remains available in the engine as a baseline. Language-model rescoring is not implemented.
+Each training item consists of an acoustic feature sequence and a grapheme-token transcript. CTC learns the alignment internally; users do not need to mark character timestamps. The decoder collapses repeated adjacent token predictions and removes the blank token. The vocabulary reserves PAD, BLANK, and UNK IDs. The UI uses CTC prefix beam search with a configurable beam width (1–32). A locally trained character 2-gram model can add a weighted next-character log-probability to token-extension scores; set its weight to zero to disable it. Greedy decoding remains available in the engine as a baseline.
 
 ## Run
 
@@ -32,7 +33,7 @@ No API keys, remote inference endpoints, pretrained models, Whisper, or Web Spee
 
 ## Limitations
 
-This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. There is no language model, phoneme model, streaming transcription, noise-robust augmentation, validation split, or calibrated confidence. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
+This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. The character 2-gram model is trained only from the user's transcripts and can be biased by a small dataset. SpecAugment operates on extracted features (not raw waveforms) and is not a substitute for diverse real-world recordings. There is no phoneme model, streaming transcription, validation split, or calibrated confidence. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
 
 All learning data remains in the browser's local storage. Clearing site data removes it.
 
@@ -43,3 +44,11 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - UIの「日本語文字言語モデルの補正強度」で補正を調整できます。0は無効、初期値は0.25です。
 - 登録済みテキストだけから学習するため、データが少ない場合は過学習・偏りが起こります。認識精度の向上を保証するものではありません。
 - モデルと一緒にローカル保存され、外部通信は行いません。
+
+
+## Feature-domain augmentation (0.8.0)
+
+- Training can apply on-the-fly Gaussian noise to normalized acoustic features, contiguous time masking, and feature-band masking.
+- The UI control **データ拡張強度** accepts 0–1; 0 disables augmentation. A modest value (for example 0.25) is a starting point, not a universally optimal setting.
+- Augmentation is generated per training sample and epoch. The original IndexedDB feature sequences are not modified, and inference does not apply augmentation.
+- This is a lightweight SpecAugment-inspired implementation, not a full waveform augmentation pipeline. Measure CER on held-out recordings before drawing conclusions about robustness.
