@@ -1,0 +1,39 @@
+name: Prepare Japanese FLEURS data
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Maximum examples (0 = full Japanese train split)"
+        required: false
+        default: "0"
+  push:
+    paths:
+      - "tools/prepare_fleurs.py"
+      - ".github/workflows/prepare-fleurs.yml"
+permissions:
+  contents: read
+actions:
+  read: true
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install preparation dependencies
+        run: python -m pip install --upgrade "datasets[audio]==3.3.2" numpy
+      - name: Download and prepare Japanese FLEURS training split
+        env:
+          DATA_LIMIT: \${{ github.event.inputs.limit || '0' }}
+        run: python tools/prepare_fleurs.py --limit "$DATA_LIMIT"
+      - name: Upload prepared training features
+        uses: actions/upload-artifact@v4
+        with:
+          name: nasr-fleurs-ja-prepared
+          path: artifacts/fleurs-ja/
+          retention-days: 14
+          compression-level: 0
