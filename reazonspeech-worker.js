@@ -1,4 +1,4 @@
-/* NASR: ReazonSpeech k2 v2 / sherpa-onnx 1.12.35, local WebAssembly. */
+/* RSR: ReazonSpeech k2 v2 / sherpa-onnx 1.12.35, local WebAssembly. */
 "use strict";
 const assetRoot = new URL("./vendor/reazonspeech/", self.location.href);
 let vad, recognizer, ready = false, session = null, failed = false;

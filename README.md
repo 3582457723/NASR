@@ -1,6 +1,8 @@
-# NASR — ReazonSpeech temporary engine
+# RSR — ReazonSpeech
 
 ## 現行版
+
+ツール名を NASR から **RSR** に変更しました。旧自作モデルの研究記録とリポジトリURLは維持します。
 
 音声認識は **ReazonSpeech k2 v2 (日本語 Zipformer) + sherpa-onnx WebAssembly 1.12.35** に一時切り替えています。Silero VADで発話区間を検出し、発話終了時または長い発話の区切りで字幕を追記します。Web Worker内で推論するため、UI操作と推論が分離されます。開始ボタンでモデルを読み込み、許可後にマイクを開始します。停止時に残りの字幕を確定し、マイクを解放します。
 
@@ -11,7 +13,7 @@
 
 ### 配置 (GitHub Pages)
 
-リポジトリの Settings → Pages → Build and deployment → Source を **GitHub Actions** に設定し、Actions の **Deploy NASR with ReazonSpeech** を実行してください。以降は該当コードの main ブランチへの push で自動配置します。学習用ワークフローは既存の研究用として独立しています。モデルを Git にコミットしません。
+リポジトリの Settings → Pages → Build and deployment → Source を **GitHub Actions** に設定し、Actions の **Deploy RSR with ReazonSpeech** を実行してください。以降は該当コードの main ブランチへの push で自動配置します。学習用ワークフローは既存の研究用として独立しています。モデルを Git にコミットしません。
 
 ### ローカル動作
 

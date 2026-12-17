@@ -1,4 +1,4 @@
-name: Deploy NASR with ReazonSpeech
+name: Deploy RSR with ReazonSpeech
 on:
   workflow_dispatch:
   push:

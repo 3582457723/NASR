@@ -1,10 +1,10 @@
-NASR temporarily uses ReazonSpeech k2 v2 (Japanese Zipformer), executed locally
+RSR temporarily uses ReazonSpeech k2 v2 (Japanese Zipformer), executed locally
 using the sherpa-onnx WebAssembly runtime version 1.12.35 and Silero VAD.
 
 ReazonSpeech: https://github.com/reazon-research/ReazonSpeech
 Model: https://huggingface.co/reazon-research/reazonspeech-k2-v2
 sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx
-License: Apache License 2.0 (see /LICENSE in deployed NASR).
+License: Apache License 2.0 (see /LICENSE in deployed RSR).
 Silero VAD: https://github.com/snakers4/silero-vad (MIT license).
 Upstream bundle: https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.35
 

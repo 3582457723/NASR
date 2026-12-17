@@ -1,4 +1,4 @@
-/* NASR realtime transcription UI. Actual inference runs off the UI thread. */
+/* RSR realtime transcription UI. Actual inference runs off the UI thread. */
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
