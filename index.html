@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#07110f">
 <title>NASR — Nagippe Artificial Speech Recognition</title>
 <style>
+body>main{display:none!important}#liveApp{max-width:1000px;margin:7vh auto;padding:24px;width:calc(100% - 40px);background:linear-gradient(145deg,#102019,#0b1512);border:1px solid #203b31;border-radius:24px;min-height:55vh;display:flex;flex-direction:column}.live-head{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}.live-kicker{font-size:11px;letter-spacing:.2em;color:#55e6a5;font-weight:700}.live-head h2{margin:8px 0;font-size:clamp(24px,4vw,36px)}.live-head p,.live-foot{color:#8da99a;font-size:13px}.live-state{border:1px solid #315b47;border-radius:999px;padding:7px 13px;color:#8da99a;font-size:12px;white-space:nowrap}.live-state.active{color:#55e6a5;border-color:#55e6a5}.live-actions{display:flex;gap:10px;margin:28px 0 18px}.live-actions button{border:1px solid #315b47;background:#142b20;color:#e7f5ee;border-radius:12px;padding:12px 18px;font:inherit;cursor:pointer}.live-actions .live-primary{background:linear-gradient(120deg,#1b9b67,#126b4b);font-weight:700}.live-actions button:disabled{opacity:.4;cursor:not-allowed}#liveTranscript{white-space:pre-wrap;overflow-wrap:anywhere;flex:1;min-height:260px;background:#08130f;border:1px solid #20392d;border-radius:16px;padding:22px;font-size:clamp(18px,2.5vw,25px);line-height:1.9;color:#e7f5ee}.live-foot{display:flex;justify-content:space-between;gap:12px;margin-top:15px}@media(max-width:600px){#liveApp{margin:20px auto;padding:17px;width:calc(100% - 24px)}.live-head{flex-direction:column}.live-foot{flex-direction:column}}
 :root{color-scheme:dark;--bg:#07110f;--panel:#0d1916;--panel2:#11221d;--line:#203b31;--text:#e7f5ee;--muted:#8da99a;--green:#55e6a5;--green2:#19b978;--red:#ff7777;--amber:#f2c46d}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -10%,#16392b 0,transparent 40%),var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
 header{max-width:1180px;margin:auto;padding:28px 24px 18px;display:flex;align-items:center;justify-content:space-between;gap:16px}.brand{display:flex;align-items:center;gap:13px}.mark{width:43px;height:43px;border:1px solid #36795b;border-radius:14px;display:grid;place-items:center;color:var(--green);font-weight:800;font-size:19px;background:#10251c}.brand h1{font-size:19px;letter-spacing:.08em;margin:0}.brand p{margin:0;color:var(--muted);font-size:11px;letter-spacing:.1em}.status{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}.dot{width:8px;height:8px;border-radius:50%;background:#66776e}.dot.on{background:var(--green);box-shadow:0 0 12px var(--green)}
@@ -17,7 +18,7 @@ main{max-width:1180px;margin:auto;padding:12px 24px 60px}.hero{padding:26px 0 28
 </style>
 </head>
 <body>
-<header><div class="brand"><div class="mark">N</div><div><h1>NASR</h1><p>NAGIPPE ARTIFICIAL SPEECH RECOGNITION</p></div></div><div class="status"><i class="dot" id="micDot"></i><span id="micStatus">マイク未接続</span></div></header>
+<header><div class="brand"><div class="mark">N</div><div><h1>NASR</h1><p>NAGIPPE ARTIFICIAL SPEECH RECOGNITION</p></div></div><div class="status"><i class="dot" id="micDot"></i><span id="micStatus">マイク未接続</span></div></header><section id="liveApp"><div class="live-head"><div><div class="live-kicker">NASR / LIVE</div><h2>リアルタイム文字起こし</h2><p>音声をブラウザー内で処理し、認識結果を自動表示します。</p></div><span id="liveState" class="live-state">待機中</span></div><div class="live-actions"><button id="liveStart" class="live-primary">● 文字起こし開始</button><button id="liveStop" disabled>停止</button></div><div id="liveTranscript" aria-live="polite">ここに認識した文章が表示されます。</div><div class="live-foot"><span id="liveModel">モデルを確認中…</span><span id="liveLearning">自動学習：待機中</span></div></section>
 <main>
 <section class="hero"><div class="eyebrow">LOCAL · PRIVATE · EXPERIMENTAL</div><h2>音声認識を、ゼロから。</h2><p>NASRはブラウザ内で音声特徴を抽出し、録音と正解テキストから独自の小型時系列ニューラルネットワークを学習する実験的な音声認識プロジェクトです。音声データは外部へ送信されません。</p></section>
 <div class="grid">
@@ -635,6 +636,70 @@ async function automaticTrainFromLabeledData(){
   }
  }finally{autoTraining=false;$("train").disabled=false;}
 }
+
+
+/* NASR LIVE TRANSCRIPTION + CONSERVATIVE ONLINE SELF-LEARNING */
+let liveProcessor=null,liveBuffer=[],liveBufferSize=0,liveActive=false,liveBusy=false,liveFinalText="",livePseudoRows=[],liveLastLearn=0;
+const LIVE_RATE=16000,LIVE_CHUNK_SECONDS=2,LIVE_CONFIDENCE=.999;
+function liveStatus(text,active=false){$("liveState").textContent=text;$("liveState").classList.toggle("active",active)}
+async function liveProcessAudio(samples,sampleRate){
+ if(!model||model.kind!=="nasr-ctc-bigru-v1"){$("liveModel").textContent="学習済みモデルがありません。";return}
+ if(liveBusy)return;liveBusy=true;
+ try{
+  const sequence=extractFeatureSequence(resample(samples,sampleRate,LIVE_RATE),LIVE_RATE);
+  if(!sequence.length)return;
+  const probs=forwardFrameSequence(sequence,model).probabilities;
+  const confidence=meanFrameConfidence(probs);
+  const recognized=ctcBeamSearchDecode(probs,model.vocabulary,model.blankId,8,model.languageModel,.25).trim();
+  if(recognized){liveFinalText=(liveFinalText+" "+recognized).trim();$("liveTranscript").textContent=liveFinalText;$("liveModel").textContent="ローカル認識中 · 推定確信度 "+(confidence*100).toFixed(1)+"%（未校正）";}
+  if(recognized&&confidence>=LIVE_CONFIDENCE&&tokenizeJapanese(recognized).length>=2){
+   livePseudoRows.push({sequence,label:recognized,createdAt:Date.now()});
+   $("liveLearning").textContent="自動学習候補 "+livePseudoRows.length+"件";
+   if(livePseudoRows.length>=10&&Date.now()-liveLastLearn>30000)await liveOnlineLearn();
+  }
+ }catch(e){$("liveModel").textContent="処理エラー: "+e.message}
+ finally{liveBusy=false}
+}
+async function liveOnlineLearn(){
+ if(liveBusy||livePseudoRows.length<10||!model)return;
+ const batch=livePseudoRows.splice(0,10),base=model,vocab=base.vocabulary.slice();
+ const usable=batch.filter(r=>tokenizeJapanese(r.label).every(t=>vocab.includes(t)));
+ if(usable.length<10){$("liveLearning").textContent="語彙不足のため学習保留";return}
+ liveLastLearn=Date.now();$("liveLearning").textContent="バックグラウンド学習中…";
+ await new Promise(resolve=>setTimeout(resolve,0));
+ try{
+  const candidate=trainCTC(usable.map(r=>r.sequence),usable.map(r=>encodeTokens(tokenizeJapanese(r.label),vocab)),vocab,2,.03,[],[],2,1,base).m;
+  candidate.languageModel=base.languageModel;candidate.featureVersion=2;candidate.tokenizerVersion=1;
+  if(model===base){model=candidate;localStorage.setItem("nasr-model-v1",JSON.stringify(model));$("liveLearning").textContent="自動更新済 · "+new Date().toLocaleTimeString("ja-JP");}
+ }catch(e){$("liveLearning").textContent="学習を保留しました";console.warn(e)}
+}
+async function startLive(){
+ if(liveActive)return;
+ if(!stream)await connectMic();
+ if(!model){$("liveModel").textContent="モデル未学習：学習済みモデルが必要です。";return}
+ liveBuffer=[];liveBufferSize=0;liveFinalText="";$("liveTranscript").textContent="聞き取り中…";
+ liveProcessor=audioCtx.createScriptProcessor(4096,1,1);source.connect(liveProcessor);liveProcessor.connect(audioCtx.destination);
+ liveProcessor.onaudioprocess=e=>{
+  if(!liveActive)return;
+  const copy=new Float32Array(e.inputBuffer.getChannelData(0));liveBuffer.push(copy);liveBufferSize+=copy.length;
+  if(liveBufferSize>=audioCtx.sampleRate*LIVE_CHUNK_SECONDS&&!liveBusy){
+   const merged=new Float32Array(liveBufferSize);let offset=0;
+   for(const part of liveBuffer){merged.set(part,offset);offset+=part.length}
+   liveBuffer=[];liveBufferSize=0;liveProcessAudio(merged,audioCtx.sampleRate);
+  }
+ };
+ liveActive=true;$("liveStart").disabled=true;$("liveStop").disabled=false;liveStatus("リアルタイム認識中",true);$("liveModel").textContent="ローカル推論中";
+}
+function stopLive(){
+ liveActive=false;
+ if(liveProcessor){liveProcessor.onaudioprocess=null;liveProcessor.disconnect();liveProcessor=null}
+ $("liveStart").disabled=false;$("liveStop").disabled=true;liveStatus("停止中");
+ if(liveBufferSize&&!liveBusy){const merged=new Float32Array(liveBufferSize);let o=0;for(const p of liveBuffer){merged.set(p,o);o+=p.length}liveBuffer=[];liveBufferSize=0;liveProcessAudio(merged,audioCtx.sampleRate)}
+}
+$("liveStart").addEventListener("click",()=>startLive().catch(e=>{liveStatus("開始できません");$("liveModel").textContent=e.message}));
+$("liveStop").addEventListener("click",stopLive);
+window.addEventListener("beforeunload",()=>{stopLive();if(stream)stream.getTracks().forEach(t=>t.stop())});
+$("liveModel").textContent=model?"ローカルモデル準備完了":"学習済みモデル未検出";
 
 </script>
 </body></html>
