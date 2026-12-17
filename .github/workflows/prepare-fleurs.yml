@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Maximum examples (small initial run; default 120)"
+        description: "Maximum FLEURS examples (default 300)"
         required: false
         default: "300"
   push:
