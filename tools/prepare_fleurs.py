@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import re
+import os
 from pathlib import Path
 from itertools import islice
 
@@ -92,7 +93,8 @@ def normalize_text(text: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="artifacts/fleurs-ja")
-    parser.add_argument("--limit", type=int, default=120, help="Maximum streamed examples (default: 120)")
+    parser.add_argument("--limit", type=int, default=120, help="Maximum streamed FLEURS examples (default: 120)")
+    parser.add_argument("--reazon-limit", type=int, default=120, help="Maximum streamed ReazonSpeech tiny examples (default: 120)")
     args = parser.parse_args()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -149,6 +151,41 @@ def main() -> None:
         "remote_inference_used": False,
         "prepared_utc": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
     }
+    # ReazonSpeech is gated and restricted to Japanese Copyright Act Article 30-4 purposes.
+    reazon_token = os.environ.get("HF_TOKEN", "").strip()
+    if args.reazon_limit > 0:
+        if not reazon_token:
+            raise RuntimeError("ReazonSpeech requires HF_TOKEN. Accept the Hugging Face dataset conditions and add a read token as the HF_TOKEN GitHub Actions secret.")
+        reazon = load_dataset(
+            "reazon-research/reazonspeech", "tiny", split="train",
+            streaming=True, trust_remote_code=True, token=reazon_token,
+        )
+        reazon = reazon.cast_column("audio", Audio(sampling_rate=SAMPLE_RATE))
+        reazon_used = 0
+        for index, row in enumerate(islice(reazon, args.reazon_limit)):
+            try:
+                audio = row["audio"]
+                sequence = extract_features(audio["array"], audio["sampling_rate"])
+                text = normalize_text(row["transcription"])
+                if not text:
+                    raise ValueError("empty transcript")
+                sequences.append(sequence)
+                texts.append(text)
+                source_ids.append("reazonspeech:" + str(row.get("name", index)))
+                reazon_used += 1
+            except Exception as exc:
+                skipped.append({"source": "reazonspeech", "index": str(index), "reason": str(exc)})
+    else:
+        reazon_used = 0
+
+    manifest.update({
+        "datasets": [
+            {"dataset": DATASET, "config": CONFIG, "split": SPLIT, "license": "CC-BY-4.0", "examples_limit": args.limit},
+            {"dataset": "reazon-research/reazonspeech", "config": "tiny", "split": "train", "license": "CDLA-Sharing-1.0", "legal_use_restriction": "Japanese Copyright Act Article 30-4 only", "examples_limit": args.reazon_limit, "examples_prepared": reazon_used}
+        ],
+        "examples_prepared_total": len(sequences),
+        "reazonspeech_examples_prepared": reazon_used
+    })
     (output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: manifest[k] for k in ("examples_prepared", "examples_skipped", "feature", "dataset_license")}, ensure_ascii=False))
 
