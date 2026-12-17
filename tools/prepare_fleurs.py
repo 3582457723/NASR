@@ -151,37 +151,57 @@ def main() -> None:
         "remote_inference_used": False,
         "prepared_utc": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
     }
-    # ReazonSpeech is gated and restricted to Japanese Copyright Act Article 30-4 purposes.
+    # ReazonSpeech is hosted separately from Hugging Face. Its metadata endpoint
+    # can time out independently, so retry it without discarding usable FLEURS data.
+    import time
     reazon_token = os.environ.get("HF_TOKEN", "").strip()
+    reazon_used = 0
+    reazon_error = None
     if args.reazon_limit > 0:
         if not reazon_token:
-            raise RuntimeError("ReazonSpeech requires HF_TOKEN. Accept the Hugging Face dataset conditions and add a read token as the HF_TOKEN GitHub Actions secret.")
-        reazon = load_dataset(
-            "reazon-research/reazonspeech", "tiny", split="train",
-            streaming=True, trust_remote_code=True, token=reazon_token,
-        )
-        reazon = reazon.cast_column("audio", Audio(sampling_rate=SAMPLE_RATE))
-        reazon_used = 0
-        for index, row in enumerate(islice(reazon, args.reazon_limit)):
-            try:
-                audio = row["audio"]
-                sequence = extract_features(audio["array"], audio["sampling_rate"])
-                text = normalize_text(row["transcription"])
-                if not text:
-                    raise ValueError("empty transcript")
-                sequences.append(sequence)
-                texts.append(text)
-                source_ids.append("reazonspeech:" + str(row.get("name", index)))
-                reazon_used += 1
-            except Exception as exc:
-                skipped.append({"source": "reazonspeech", "index": str(index), "reason": str(exc)})
-    else:
-        reazon_used = 0
+            reazon_error = "HF_TOKEN is not configured; ReazonSpeech was skipped."
+        else:
+            for attempt in range(1, 4):
+                pending_sequences: list[np.ndarray] = []
+                pending_texts: list[str] = []
+                pending_ids: list[str] = []
+                try:
+                    reazon = load_dataset(
+                        "reazon-research/reazonspeech", "tiny", split="train",
+                        streaming=True, trust_remote_code=True, token=reazon_token,
+                    )
+                    reazon = reazon.cast_column("audio", Audio(sampling_rate=SAMPLE_RATE))
+                    for index, row in enumerate(islice(reazon, args.reazon_limit)):
+                        audio = row["audio"]
+                        sequence = extract_features(audio["array"], audio["sampling_rate"])
+                        text = normalize_text(row["transcription"])
+                        if not text:
+                            continue
+                        pending_sequences.append(sequence)
+                        pending_texts.append(text)
+                        pending_ids.append("reazonspeech:" + str(row.get("name", index)))
+                    sequences.extend(pending_sequences)
+                    texts.extend(pending_texts)
+                    source_ids.extend(pending_ids)
+                    reazon_used = len(pending_sequences)
+                    reazon_error = None
+                    break
+                except Exception as exc:
+                    reazon_error = f"attempt {attempt}/3: {type(exc).__name__}: {exc}"
+                    print(f"WARNING: ReazonSpeech unavailable ({reazon_error})")
+                    if attempt < 3:
+                        time.sleep(5 * attempt)
 
+    np.savez_compressed(
+        output / "nasr_fleurs_ja_train.npz",
+        sequences=np.array(sequences, dtype=object),
+        texts=np.array(texts, dtype=object),
+        source_ids=np.array(source_ids, dtype=object),
+    )
     manifest.update({
         "datasets": [
             {"dataset": DATASET, "config": CONFIG, "split": SPLIT, "license": "CC-BY-4.0", "examples_limit": args.limit},
-            {"dataset": "reazon-research/reazonspeech", "config": "tiny", "split": "train", "license": "CDLA-Sharing-1.0", "legal_use_restriction": "Japanese Copyright Act Article 30-4 only", "examples_limit": args.reazon_limit, "examples_prepared": reazon_used}
+            {"dataset": "reazon-research/reazonspeech", "config": "tiny", "split": "train", "license": "CDLA-Sharing-1.0", "legal_use_restriction": "Japanese Copyright Act Article 30-4 only", "examples_limit": args.reazon_limit, "examples_prepared": reazon_used, "error": reazon_error}
         ],
         "examples_prepared_total": len(sequences),
         "reazonspeech_examples_prepared": reazon_used
