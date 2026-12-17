@@ -9,6 +9,7 @@ on:
   push:
     paths:
       - "tools/prepare_fleurs.py"
+      - "tools/train_initial_model.py"
       - ".github/workflows/prepare-fleurs.yml"
 permissions:
   contents: read
@@ -28,6 +29,16 @@ jobs:
         env:
           DATA_LIMIT: ${{ github.event.inputs.limit || '0' }}
         run: python tools/prepare_fleurs.py --limit "$DATA_LIMIT"
+      - name: Install custom model training dependencies
+        run: python -m pip install "torch==2.5.1" regex
+      - name: Train NASR BiGRU-CTC from scratch
+        run: python tools/train_initial_model.py --data artifacts/fleurs-ja/nasr_fleurs_ja_train.npz --output artifacts/nasr-initial-model.json --epochs 12 --hidden 24
+      - name: Upload trained initial model
+        uses: actions/upload-artifact@v4
+        with:
+          name: nasr-initial-model
+          path: artifacts/nasr-initial-model.json
+          retention-days: 14
       - name: Upload prepared training features
         uses: actions/upload-artifact@v4
         with:
