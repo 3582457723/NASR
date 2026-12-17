@@ -88,7 +88,7 @@ def extract_features(audio: np.ndarray, sample_rate: int) -> np.ndarray:
 
 
 def normalize_text(text: str) -> str:
-    return re.sub(r"[\t\r\n ]+", " ", str(text)).strip()
+    return re.sub(r"[\t\r\n ]+", " ", unicodedata.normalize("NFKC", str(text))).strip()
 
 
 def main() -> None:
