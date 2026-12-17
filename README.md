@@ -2,7 +2,7 @@
 
 **Nagippe Artificial Speech Recognition** — a local-first experimental speech-recognition research project.
 
-## Current prototype (0.5.0)
+## Current prototype (0.6.0)
 
 - Captures microphone audio with `getUserMedia` and `MediaRecorder`.
 - Uses Web Audio decoding and a custom radix-2 FFT with a Hann window and 20 mel-scale log-energy bands. Each recording becomes a sequence of 40-value frames (normalized log-energy plus local temporal differences).
@@ -14,7 +14,7 @@
 
 ## CTC sequence learning
 
-Each training item consists of an acoustic feature sequence and a grapheme-token transcript. CTC learns the alignment internally; users do not need to mark character timestamps. The decoder collapses repeated adjacent token predictions and removes the blank token. The vocabulary reserves PAD, BLANK, and UNK IDs. The current UI uses greedy decoding only; beam search and language-model rescoring are not implemented.
+Each training item consists of an acoustic feature sequence and a grapheme-token transcript. CTC learns the alignment internally; users do not need to mark character timestamps. The decoder collapses repeated adjacent token predictions and removes the blank token. The vocabulary reserves PAD, BLANK, and UNK IDs. The UI uses CTC prefix beam search with a configurable beam width (1–32). Greedy decoding remains available in the engine as a baseline. Language-model rescoring is not implemented.
 
 ## Run
 
@@ -32,6 +32,6 @@ No API keys, remote inference endpoints, pretrained models, Whisper, or Web Spee
 
 ## Limitations
 
-This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and greedy CTC decoding. There is no beam search, language model, phoneme model, streaming transcription, noise-robust augmentation, validation split, or calibrated confidence. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
+This is an early experimental recognizer, not a production-ready or general-purpose speech-to-text system. Recognition quality depends entirely on the user's own recorded dataset; a single sample is enough to start optimization but is not enough to expect useful generalization. The acoustic frontend is a compact log-mel approximation, not a full speech feature pipeline. The model is a small unidirectional RNN trained with plain SGD and CTC prefix beam search. There is no language model, phoneme model, streaming transcription, noise-robust augmentation, validation split, or calibrated confidence. Short recordings may fail the CTC minimum-frame constraint; record longer audio in that case. Existing phrase-classification weights are incompatible and are cleared on load. Old vector-format samples remain visible but are excluded from the current feature pipeline; delete and re-record them.
 
 All learning data remains in the browser's local storage. Clearing site data removes it.
