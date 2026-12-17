@@ -376,8 +376,8 @@ function gruBackward(sequence,p,cache,dh,reverse=false){
  }
  return g;
 }
-function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,validationSequences=[],validationTargets=[],earlyPatience=8,lrPatience=3){
- const m=initRecurrent(sequences[0][0].length,24,vocabulary.length,vocabulary);
+function trainCTC(sequences,targets,vocabulary,epochs,augmentationStrength=0.25,validationSequences=[],validationTargets=[],earlyPatience=8,lrPatience=3,initialModel=null){
+ const m=initialModel?cloneModelWeights(initialModel):initRecurrent(sequences[0][0].length,24,vocabulary.length,vocabulary);
  let lr=.0005,bestMetric=Infinity,bestModel=cloneModelWeights(m),bestEpoch=0,stale=0,lrStale=0;
  const history=[],hasValidation=validationSequences.length>0,H=m.hiddenSize;
  for(let ep=0;ep<epochs;ep++){
@@ -593,27 +593,48 @@ function scheduleAutomaticTraining(){
  setTimeout(()=>{automaticTrainingQueued=false;automaticTrainFromLabeledData().catch(e=>log("[AUTO TRAIN ERROR] "+e.message))},250);
 }
 async function automaticTrainFromLabeledData(){
- const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length&&!r.isPseudo);
+ if(autoTraining)return;
+ const rows=(await allSamples()).filter(r=>Array.isArray(r.sequence)&&tokenizeJapanese(r.label).length&&!r.isPseudo).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
  if(rows.length<5){$("autoTrainStatus").textContent="自動学習待機中："+rows.length+"/5件";return}
- const signature=rows.map(r=>r.id+":"+r.createdAt).join("|");
- if(localStorage.getItem("nasr-auto-trained-signature")===signature)return;
- $("autoTrainStatus").textContent="自動学習中…（"+rows.length+"件）";$("modelState").textContent="自動学習中";$("train").disabled=true;
+ const signature=rows.map(r=>r.id+":"+r.createdAt).join("|"),previousSignature=localStorage.getItem("nasr-auto-trained-signature")||"";
+ if(signature===previousSignature)return;
+ const previous=model,previousIds=previousSignature?previousSignature.split("|"):[];
+ const isAppendOnly=previous&&previousIds.length>0&&rows.slice(0,previousIds.length).every((r,i)=>(r.id+":"+r.createdAt)===previousIds[i])&&rows.length>previousIds.length;
+ const deltaRows=isAppendOnly?rows.slice(previousIds.length):[];
+ const sameVocabulary=isAppendOnly&&previous.kind==="nasr-ctc-bigru-v1"&&deltaRows.length>0&&deltaRows.every(r=>tokenizeJapanese(r.label).every(t=>previous.vocabulary.includes(t)));
+ const incremental=!!sameVocabulary;
+ const validationRows=rows.length>=10?rows.slice(0,Math.max(1,Math.floor(rows.length*.2))):[];
+ const trainingRows=incremental?deltaRows:(validationRows.length?rows.slice(validationRows.length):rows);
+ const vocabulary=incremental?previous.vocabulary.slice():buildVocabulary(trainingRows.map(r=>r.label));
+ const xs=trainingRows.map(r=>r.sequence),ys=trainingRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
+ const validationXs=validationRows.map(r=>r.sequence),validationYs=validationRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
+ autoTraining=true;$("autoTrainStatus").textContent=incremental?"リアルタイム増分学習中…（"+deltaRows.length+"件）":"初期・語彙更新学習中…（"+rows.length+"件）";$("modelState").textContent="自動学習中";
  try{
-  const shuffled=rows.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
-  const validationRows=shuffled.length>=5?shuffled.slice(0,Math.max(1,Math.floor(shuffled.length*.2))):[];
-  const trainingRows=validationRows.length?shuffled.slice(validationRows.length):shuffled;
-  const vocabulary=buildVocabulary(trainingRows.map(r=>r.label));
-  const xs=trainingRows.map(r=>r.sequence),ys=trainingRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
-  const validationXs=validationRows.map(r=>r.sequence),validationYs=validationRows.map(r=>encodeTokens(tokenizeJapanese(r.label),vocabulary));
-  const previous=model,epochs=20,augmentation=.15;
-  const result=trainCTC(xs,ys,vocabulary,epochs,augmentation,validationXs,validationYs,5,3);
-  result.m.languageModel=buildCharacterLanguageModel(trainingRows.map(r=>r.label),vocabulary);
-  const candidate={...result.m,featureVersion:2,tokenizerVersion:1};
+  await new Promise(resolve=>setTimeout(resolve,0));
+  const result=trainCTC(xs,ys,vocabulary,incremental?2:20,incremental?.06:.15,incremental?[]:validationXs,incremental?[]:validationYs,incremental?2:5,incremental?1:3,incremental?previous:null);
+  const candidate=result.m;
+  candidate.languageModel=buildCharacterLanguageModel(rows.map(r=>r.label),vocabulary);
+  candidate.featureVersion=2;candidate.tokenizerVersion=1;
   let accepted=true,baseline=null,candidateEval=null;
-  if(previous&&previous.kind==="nasr-ctc-bigru-v1"&&validationRows.length){baseline=evaluateModel(previous,validationRows,8,0);candidateEval=evaluateModel(candidate,validationRows,8,0);accepted=baseline.cer===null||candidateEval.cer===null||candidateEval.cer<=baseline.cer+.005;}
-  if(accepted){model=candidate;localStorage.setItem("nasr-model-v1",JSON.stringify(model));localStorage.setItem("nasr-auto-trained-signature",signature);$("modelState").textContent="自動学習済";$("recognize").disabled=!lastAudio;$("autoTrainStatus").textContent="自動学習完了："+rows.length+"件 / "+result.epochsRun+" epoch";log("[AUTO TRAIN] Completed; samples="+rows.length+"; best epoch="+result.bestEpoch);}
-  else{$("autoTrainStatus").textContent="候補モデルを不採用（検証CER悪化）";log("[AUTO TRAIN] Candidate rejected by held-out CER regression guard.");}
- }finally{$("train").disabled=false;}
+  if(incremental&&validationRows.length){
+   baseline=evaluateModel(previous,validationRows,8,0);candidateEval=evaluateModel(candidate,validationRows,8,0);
+   accepted=baseline.cer===null||candidateEval.cer===null||candidateEval.cer<=baseline.cer+.01;
+  }else if(!incremental&&previous&&previous.kind==="nasr-ctc-bigru-v1"&&validationRows.length&&previous.vocabulary.join("\u0000")===vocabulary.join("\u0000")){
+   baseline=evaluateModel(previous,validationRows,8,0);candidateEval=evaluateModel(candidate,validationRows,8,0);
+   accepted=baseline.cer===null||candidateEval.cer===null||candidateEval.cer<=baseline.cer+.005;
+  }
+  if(accepted){
+   model=candidate;localStorage.setItem("nasr-model-v1",JSON.stringify(model));localStorage.setItem("nasr-auto-trained-signature",signature);
+   $("modelState").textContent="自動学習済";$("recognize").disabled=!lastAudio;
+   $("autoTrainStatus").textContent=(incremental?"増分学習完了":"初期学習完了")+"："+(incremental?deltaRows.length+"件追加 / 累計"+rows.length+"件":rows.length+"件")+" · "+result.epochsRun+" epoch";
+   if(candidateEval&&candidateEval.cer!==null){$("evalCer").textContent="CER "+(candidateEval.cer*100).toFixed(1)+"%";$("evalDetail").textContent="保持検証 "+candidateEval.count+"件 · CER "+(candidateEval.cer*100).toFixed(2)+"%";}
+   log("[REALTIME LEARN] "+(incremental?"incremental":"bootstrap")+" update accepted; new="+trainingRows.length+"; total="+rows.length+"; epochs="+result.epochsRun);
+  }else{
+   $("autoTrainStatus").textContent="増分候補を不採用（保持検証CER悪化）";
+   log("[REALTIME LEARN] Candidate rejected by held-out CER guard.");
+  }
+ }finally{autoTraining=false;$("train").disabled=false;}
 }
+
 </script>
 </body></html>
