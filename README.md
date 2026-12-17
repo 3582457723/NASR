@@ -120,6 +120,7 @@ derived artifacts.
 
 - Workflow: `.github/workflows/prepare-fleurs.yml`
 - Processor: `tools/prepare_fleurs.py`
+- Trainer: `tools/train_initial_model.py` (custom PyTorch implementation of NASR's exact GRU gate equations; exports the same `nasr-ctc-bigru-v1` JSON weight layout used by the browser).
 - Input: Japanese audio and `transcription` labels from the training split.
 - Features: the same 20-band log-mel representation plus temporal deltas (40 values)
   used by the browser engine, at 16 kHz, 25 ms frames and 10 ms hop.
@@ -127,6 +128,8 @@ derived artifacts.
   artifact. The full split is selected when the workflow input `limit` is `0`.
 - No pretrained recognition weights or remote inference are used.
 
-This pipeline prepares source training examples only. It does **not** claim to contain a
-trained NASR model; model training, held-out CER evaluation, model-size measurement, and
-embedding the resulting weights into `index.html` are separate required steps.
+The workflow then trains a fresh NASR BiGRU-CTC model from those features, uses a held-out
+10% split, records greedy validation CER, and uploads the JSON model as a separate
+14-day artifact. The model is still an experimental initial checkpoint: its measured CER
+must be reviewed before it is embedded as the default browser model. Model-size measurement
+and integration into `index.html` remain separate required steps.
