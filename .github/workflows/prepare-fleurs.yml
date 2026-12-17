@@ -18,23 +18,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source without Git transport
+        run: |
+          mkdir -p source
+          curl --fail --location --retry 3 \
+            https://api.github.com/repos/3582457723/NASR/tarball/main \
+            --output source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: source/requirements.txt
       - name: Install preparation dependencies
         run: python -m pip install --upgrade "datasets[audio]==3.3.2" numpy
       - name: Download and prepare Japanese FLEURS training split
         env:
           DATA_LIMIT: ${{ github.event.inputs.limit || '0' }}
-        run: python tools/prepare_fleurs.py --limit "$DATA_LIMIT"
+        run: python source/tools/prepare_fleurs.py --limit "$DATA_LIMIT"
       - name: Install custom model training dependencies
         run: python -m pip install "torch==2.5.1" regex
       - name: Train NASR BiGRU-CTC from scratch
-        run: python tools/train_initial_model.py --data artifacts/fleurs-ja/nasr_fleurs_ja_train.npz --output artifacts/nasr-initial-model.json --epochs 12 --hidden 24
+        run: python source/tools/train_initial_model.py --data artifacts/fleurs-ja/nasr_fleurs_ja_train.npz --output artifacts/nasr-initial-model.json --epochs 12 --hidden 24
       - name: Upload trained initial model
         uses: actions/upload-artifact@v4
         with:
