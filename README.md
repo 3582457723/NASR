@@ -102,3 +102,10 @@ All learning data remains in the browser's local storage. Clearing site data rem
 - JSUT and JVS audio terms distinguish personal/non-commercial research from commercial use, which requires contacting the rights holders.
 - Mozilla Common Voice's dataset terms prohibit attempting to determine speaker identities, so it is not suitable for training or evaluating speaker identification.
 - NASR therefore requires an explicitly selected corpus and compatible permitted use before adding automatic corpus downloads or training-data import.
+
+
+## Automatic model training policy
+
+Manual model-training controls have been removed from the interface. When the local labeled dataset reaches five compatible recordings, NASR schedules background training automatically. Additional labeled recordings trigger another run when the dataset signature changes. Candidate models are evaluated against a held-out subset; when an existing model is available, a candidate with a materially worse held-out CER is rejected. No training starts until the minimum dataset size is reached.
+
+This automates the training operation, not the creation of correct labels. The current from-scratch recognizer still needs an initial set of audio recordings paired with accurate transcripts before it can recognize speech. Unlabeled audio alone cannot provide reliable Japanese text labels from a randomly initialized model. Automatic corpus bootstrap remains a separate task and must respect the selected corpus license and permitted use.
