@@ -8,6 +8,7 @@ on:
       - 'reazonspeech-*.js'
       - 'tools/prepare_reazonspeech.py'
       - 'tools/test_reazonspeech_worker.cjs'
+      - 'tools/test_reazonspeech_live.cjs'
       - '.github/workflows/deploy-reazonspeech.yml'
       - 'README.md'
 permissions:
@@ -51,7 +52,7 @@ jobs:
         run: |
           node --check site/reazonspeech-worker.js
           node --check site/reazonspeech-live.js
-          cd source && node tools/test_reazonspeech_worker.cjs
+          cd source && node tools/test_reazonspeech_worker.cjs && node tools/test_reazonspeech_live.cjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

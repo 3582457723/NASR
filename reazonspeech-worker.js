@@ -5,7 +5,9 @@ let vad, recognizer, ready = false, session = null, failed = false;
 const RATE = 16000, FRAME = 512;
 const PAD = Math.round(RATE * .9); // ReazonSpeech's official transcribe() uses 0.9 s on both ends.
 const HARD_LIMIT = Math.ceil(5.5 * RATE / FRAME);
-const PREVIEW_AT = Math.ceil(2 * RATE / FRAME);
+const FIRST_PREVIEW = Math.ceil(.9 * RATE / FRAME);
+const MIN_PREVIEW_INTERVAL = .65; // seconds of new audio between provisional decodes
+const PREVIEW_MARGIN = .25; // avoid a redundant preview immediately before a forced final
 const PRE_ROLL = Math.ceil(.45 * RATE / FRAME);
 const OVERLAP = Math.round(.32 * RATE);
 let averageRtf = null;
@@ -69,6 +71,15 @@ function trimOverlap(previous, next) {
   }
   return next;
 }
+function isNeighboring(tail, start) {
+  return Boolean(tail && Number.isFinite(start) && Math.abs(start - tail.end) < RATE * .45);
+}
+function resetPreview() {
+  session.previewFrames = [];
+  session.nextPreviewAt = FIRST_PREVIEW;
+  session.lastPreviewText = "";
+  session.speechFrames = 0;
+}
 function decodeSegments(forced = false) {
   let count = 0;
   while (!vad.isEmpty()) {
@@ -76,8 +87,7 @@ function decodeSegments(forced = false) {
     vad.pop();
     if (!segment.samples.length) continue;
     const tail = session.tail;
-    const neighboring = tail && Number.isFinite(segment.start) &&
-      Math.abs(segment.start - tail.end) < RATE * .45;
+    const neighboring = isNeighboring(tail, segment.start);
     const result = decode(segment.samples, neighboring ? tail.audio : null);
     if (neighboring) result.text = trimOverlap(tail.text, result.text);
     send("text", {id: session.id, text: result.text, ms: result.ms, rtf: result.rtf,
@@ -86,11 +96,7 @@ function decodeSegments(forced = false) {
       {audio: segment.samples.slice(-OVERLAP), text: result.text, end: segment.start + segment.samples.length} : null;
     count++;
   }
-  if (count) {
-    session.previewFrames = [];
-    session.previewSent = false;
-    session.speechFrames = 0;
-  }
+  if (count) resetPreview();
   return count;
 }
 function mergeFrames(frames) {
@@ -103,44 +109,58 @@ function speechState(detecting) {
   session.detecting = detecting;
   send("speech", {id: session.id, detecting});
 }
+function maybePreview() {
+  if (session.speechFrames < session.nextPreviewAt || session.finishing) return;
+  // Never enqueue extra recognition work behind microphone audio.
+  if (session.lag > 250 || session.queuedSeconds > .8) return;
+  const duration = session.previewFrames.length * FRAME / RATE;
+  const tail = session.tail;
+  const neighboring = isNeighboring(tail, session.previewStart);
+  const overlapSeconds = neighboring ? tail.audio.length / RATE : 0;
+  const inputSeconds = duration + 1.8 + overlapSeconds;
+  // Try an early preview even before the first final result has provided a speed estimate.
+  const estimatedSeconds = averageRtf === null ? .35 : averageRtf * inputSeconds;
+  const remaining = (HARD_LIMIT - session.speechFrames) * FRAME / RATE;
+  if (estimatedSeconds + PREVIEW_MARGIN >= remaining) return;
+  const result = decode(mergeFrames(session.previewFrames), neighboring ? tail.audio : null);
+  if (neighboring) result.text = trimOverlap(tail.text, result.text);
+  // Each preview supersedes the previous one; never append it to the final transcript.
+  if (result.text !== session.lastPreviewText && (result.text || session.lastPreviewText)) {
+    session.lastPreviewText = result.text;
+    send("preview", {id: session.id, text: result.text, ms: result.ms, audioSeconds: duration});
+  }
+  // Slow hardware gradually lengthens its interval instead of repeatedly decoding the same prefix.
+  const measured = Math.max(result.ms / 1000, averageRtf * (inputSeconds + MIN_PREVIEW_INTERVAL));
+  const interval = Math.max(MIN_PREVIEW_INTERVAL, measured * 1.9);
+  session.nextPreviewAt = session.speechFrames + Math.ceil(interval * RATE / FRAME);
+}
 function processFrame() {
+  session.processedSamples += FRAME;
   vad.acceptWaveform(session.frame);
   session.used = 0;
-  decodeSegments();
+  const finalized = decodeSegments() > 0;
   const detecting = vad.isDetected();
-  if (detecting && !session.detecting) {
-    session.speechFrames = 0;
-    session.previewSent = false;
+  if (detecting && (!session.detecting || finalized)) {
+    resetPreview();
     session.previewFrames = session.preRoll.slice();
+    session.previewStart = session.processedSamples - (session.previewFrames.length + 1) * FRAME;
   }
   if (detecting) {
     session.speechFrames++;
-    // Retain at most one short prefix for an optional provisional subtitle.
-    if (!session.previewSent && session.previewFrames.length < PRE_ROLL + PREVIEW_AT + 1)
-      session.previewFrames.push(session.frame.slice());
+    // Keep the complete current utterance, including the short pre-roll, so the
+    // model can revise earlier words as the surrounding context becomes available.
+    session.previewFrames.push(session.frame.slice());
     if (session.speechFrames >= HARD_LIMIT) {
-      // The upstream maxSpeechDuration setting only changes VAD thresholds.
-      // Force a boundary for very long uninterrupted speech, retaining a small audio overlap.
       vad.flush();
       decodeSegments(true);
+      resetPreview();
       session.preRoll = [];
       speechState(false);
       return;
     }
-    // Only fast devices with an already measured RTF get a speculative decode.
-    // Slow devices perform exactly one decode per utterance.
-    if (!session.previewSent && session.speechFrames >= PREVIEW_AT &&
-        averageRtf !== null && averageRtf * (session.previewFrames.length * FRAME / RATE + 1.8) < .65 &&
-        session.lag < 180 && session.queuedSeconds < .45 && !session.tail) {
-      session.previewSent = true;
-      const result = decode(mergeFrames(session.previewFrames));
-      session.previewFrames = [];
-      if (result.text) send("preview", {id: session.id, text: result.text});
-    }
+    maybePreview();
   } else {
-    session.speechFrames = 0;
-    session.previewFrames = [];
-    session.previewSent = false;
+    resetPreview();
   }
   speechState(detecting);
   session.preRoll.push(session.frame.slice());
@@ -185,7 +205,8 @@ self.onmessage = ({data}) => {
     if (data.type === "begin") {
       vad.reset();
       session = {id: data.id, frame: new Float32Array(FRAME), used: 0, phase: 0, sum: 0, detecting: false,
-        speechFrames: 0, preRoll: [], previewFrames: [], previewSent: false, tail: null, lag: Infinity, queuedSeconds: Infinity};
+        speechFrames: 0, processedSamples: 0, preRoll: [], previewFrames: [], previewStart: 0,
+        nextPreviewAt: FIRST_PREVIEW, lastPreviewText: "", finishing: false, tail: null, lag: Infinity, queuedSeconds: Infinity};
       send("begun", {id: data.id});
     } else if (session && session.id === data.id && data.type === "audio") {
       session.lag = Number.isFinite(data.sentAt) ? Math.max(0, Date.now() - data.sentAt) : Infinity;
@@ -193,6 +214,7 @@ self.onmessage = ({data}) => {
       acceptAudio(data.samples, data.sampleRate);
       send("ack", {id: data.id, seconds: data.samples.length / data.sampleRate});
     } else if (session && session.id === data.id && data.type === "finish") {
+      session.finishing = true;
       session.lag = Infinity; // no speculative work while finishing
       if (session.phase > 1e-9) pushSample(session.sum / session.phase);
       if (session.used) {

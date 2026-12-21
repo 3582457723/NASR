@@ -13,7 +13,7 @@ function harness(decodeMillis = 12) {
   const context = {
     URL, Float32Array, Math,
     performance:{now:()=>clock},
-    self:{location:{href:"https://example.com/NASR/reazonspeech-worker.js?v=2"}, postMessage:m=>messages.push(m)},
+    self:{location:{href:"https://example.com/NASR/reazonspeech-worker.js?v=3"}, postMessage:m=>messages.push(m)},
     OfflineRecognizer:class {
       constructor(config){
         assert.equal(config.modelConfig.modelType,"transducer");
@@ -59,7 +59,7 @@ function harness(decodeMillis = 12) {
 {
   const h=harness();
   h.begin();
-  for(let i=0;i<4;i++)h.audio(new Float32Array(12000).fill(.25),48000);
+  for(let i=0;i<4;i++)h.audio(new Float32Array(12000).fill(.25),48000,1,2);
   assert.equal(h.frames.length*512,15872);
   assert.ok(h.frames.every(frame=>frame.every(v=>Math.abs(v-.25)<1e-6)));
   h.end();
@@ -72,7 +72,7 @@ function harness(decodeMillis = 12) {
 {
   const h=harness(); h.begin(); h.queueText("こんにちは","ちは世界");
   // Continuous speech: force exactly one split, then finalize the remaining tail.
-  for(let i=0;i<190;i++)h.audio(new Float32Array(512).fill(.25));
+  for(let i=0;i<190;i++)h.audio(new Float32Array(512).fill(.25),16000,1,2);
   h.end();
   const final=h.messages.filter(m=>m.type==="text");
   assert.equal(final.length,2);
@@ -84,24 +84,55 @@ function harness(decodeMillis = 12) {
 }
 {
   const h=harness(); h.begin();
-  h.audio(new Float32Array(1024).fill(.25)); h.audio(new Float32Array(512)); // seed RTF
-  for(let i=0;i<65;i++)h.audio(new Float32Array(512).fill(.25));
-  assert.equal(h.messages.filter(m=>m.type==="preview").length,1);
+  h.queueText("こん","こんにちは","こんにちは世界","こんにちは世界。");
+  for(let i=0;i<90;i++)h.audio(new Float32Array(512).fill(.25));
+  assert.deepEqual(h.messages.filter(m=>m.type==="preview").map(m=>m.text),["こん","こんにちは","こんにちは世界"]);
+  assert.equal(h.messages.filter(m=>m.type==="text").length,0,"no premature finalization");
+  assert.ok(h.inputs[0].length < h.inputs[1].length && h.inputs[1].length < h.inputs[2].length,"previews retain growing context");
   h.end();
-  assert.equal(h.messages.filter(m=>m.type==="text").length,2);
+  assert.deepEqual(h.messages.filter(m=>m.type==="text").map(m=>m.text),["こんにちは世界。"]);
+  assert.equal(h.messages.at(-1).type,"finished");
 }
 {
-  const h=harness(6000); h.begin();
-  h.audio(new Float32Array(1024).fill(.25)); h.audio(new Float32Array(512));
-  for(let i=0;i<65;i++)h.audio(new Float32Array(512).fill(.25));
-  assert.equal(h.messages.filter(m=>m.type==="preview").length,0);
+  const h=harness(); h.begin();
+  h.queueText("こんにちは","こんにちは","","世界");
+  for(let i=0;i<91;i++)h.audio(new Float32Array(512).fill(.25));
+  assert.deepEqual(h.messages.filter(m=>m.type==="preview").map(m=>m.text),["こんにちは",""]);
+  h.end();
+  assert.equal(h.messages.filter(m=>m.type==="text")[0].text,"世界");
+}
+{
+  const h=harness(3500); h.begin();
+  for(let i=0;i<110;i++)h.audio(new Float32Array(512).fill(.25));
+  assert.equal(h.messages.filter(m=>m.type==="preview").length,1,"first preview without speed history, then throttle");
   h.end();
 }
 {
   const h=harness(); h.begin();
-  h.audio(new Float32Array(1024).fill(.25)); h.audio(new Float32Array(512));
   for(let i=0;i<65;i++)h.audio(new Float32Array(512).fill(.25),16000,1,2);
-  assert.equal(h.messages.filter(m=>m.type==="preview").length,0);
+  assert.equal(h.messages.filter(m=>m.type==="preview").length,0,"no speculative inference during backlog");
+  for(let i=0;i<4;i++)h.audio(new Float32Array(512).fill(.25));
+  assert.equal(h.messages.filter(m=>m.type==="preview").length,1,"resume previews once backlog clears");
   h.end();
 }
-console.log("RSR mocked worker: padding, 48 kHz resampling, 16 kHz fast path, forced boundary overlap, adaptive preview, queued/slow-device suppression, and finish passed.");
+{
+  const h=harness(); h.begin();
+  h.queueText("最初の言葉","次の","次の文");
+  // Two natural speech segments get independent preview/final state.
+  h.audio(new Float32Array(1024).fill(.25)); h.audio(new Float32Array(512));
+  for(let i=0;i<35;i++)h.audio(new Float32Array(512).fill(.25));
+  h.audio(new Float32Array(512)); h.end();
+  assert.deepEqual(h.messages.filter(m=>m.type==="preview").map(m=>m.text),["次の"]);
+  assert.deepEqual(h.messages.filter(m=>m.type==="text").map(m=>m.text),["最初の言葉","次の文"]);
+}
+{
+  const h=harness(); h.begin(); h.queueText("こんにちは","ちは世界","ちは世界。");
+  for(let i=0;i<172;i++)h.audio(new Float32Array(512).fill(.25),16000,1,2);
+  for(let i=0;i<35;i++)h.audio(new Float32Array(512).fill(.25));
+  const previews=h.messages.filter(m=>m.type==="preview");
+  assert.equal(previews.length,1);
+  assert.equal(previews[0].text,"世界","trim only the forced boundary in continuation previews");
+  h.end();
+  assert.deepEqual(h.messages.filter(m=>m.type==="text").map(m=>m.text),["こんにちは","世界。"]);
+}
+console.log("RSR mocked worker: dynamic previews from the first utterance, revision/clear, finalization, adaptive throttling, backlog recovery, overlap, and resampling passed.");

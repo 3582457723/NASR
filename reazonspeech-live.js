@@ -49,7 +49,7 @@
   }
   function launchWorker() {
     if (worker) return;
-    worker = new Worker(new URL("./reazonspeech-worker.js?v=2", location.href));
+    worker = new Worker(new URL("./reazonspeech-worker.js?v=3", location.href));
     const current = worker;
     worker.onerror = e => { if (current === worker) fail(e.message || "認識エンジンの読み込みに失敗しました"); };
     worker.onmessage = ({data}) => {
@@ -79,14 +79,20 @@
         status(data.detecting ? "音声認識中" : "聞き取り中", detail(), true);
       }
       if (data.type === "preview" && state === "recording") {
+        if (!data.text) {
+          clearPreview();
+          if (!transcript.dataset.hasText) transcript.textContent = "聞き取り中…";
+          return;
+        }
         if (!transcript.dataset.hasText && !preview) transcript.textContent = "";
         if (!preview) {
           preview = document.createElement("div");
           preview.className = "live-preview";
           preview.setAttribute("aria-label", "認識途中の字幕");
+          preview.setAttribute("aria-live", "off");
           transcript.append(preview);
         }
-        preview.textContent = data.text;
+        if (preview.textContent !== data.text) preview.textContent = data.text;
         transcript.scrollTop = transcript.scrollHeight;
       }
       if (data.type === "text") {
@@ -173,7 +179,7 @@
       finishIdle(ready ? "ReazonSpeech · モデル準備完了" : defaultMessage);
       return;
     }
-    state = "stopping"; releaseMic(); clearPreview();
+    state = "stopping"; releaseMic(); // keep the latest provisional text until the final result
     status("字幕を確定中", "残りの音声を処理しています");
     worker.postMessage({type:"finish", id:session});
     timeout = setTimeout(() => fail("残りの字幕の確定がタイムアウトしました"), 120000);
